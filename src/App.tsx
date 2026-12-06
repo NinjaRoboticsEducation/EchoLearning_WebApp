@@ -249,6 +249,9 @@ export default function App() {
   });
   const triggerAnalyzeRef = useRef<(() => void) | null>(null);
   const triggerRecordAgainRef = useRef<(() => void) | null>(null);
+  const triggerStartListenRepeatRef = useRef<
+    ((segments: TranscriptSegment[]) => void) | null
+  >(null);
 
   // Gemini Cloud Status Dialog
   const [showGeminiStatus, setShowGeminiStatus] = useState(false);
@@ -375,9 +378,19 @@ export default function App() {
         playerHandleRef.current?.seekTo(0, true);
       }
     } else if (currentVideo && currentVideo.segments.length > 0) {
-      const currentSeg =
-        currentVideo.segments[activeSegmentIndex] || currentVideo.segments[0];
-      setSelectedSegmentIds([currentSeg.id]);
+      const isAtVideoEnd =
+        currentVideo.segments.length > 1 &&
+        activeSegmentIndex >= currentVideo.segments.length - 1;
+      const targetSeg = isAtVideoEnd
+        ? currentVideo.segments[0]
+        : currentVideo.segments[activeSegmentIndex] || currentVideo.segments[0];
+      if (isAtVideoEnd) {
+        setActiveSegmentIndex(0);
+        setCurrentTime(0);
+        playerHandleRef.current?.pause();
+        playerHandleRef.current?.seekTo(0, true);
+      }
+      setSelectedSegmentIds([targetSeg.id]);
     }
   };
 
@@ -718,12 +731,16 @@ export default function App() {
     setSelectedSegmentIds([segment.id]);
     setShadowingMode('listen_repeat');
     setLoopSegment(null);
-    setAutoPauseAtSec(segment.endTime);
-    if (playerHandleRef.current?.playRange) {
-      playerHandleRef.current.playRange(segment.startTime, segment.endTime);
+    if (triggerStartListenRepeatRef.current) {
+      triggerStartListenRepeatRef.current([segment]);
     } else {
-      playerHandleRef.current?.seekTo(segment.startTime, true);
-      playerHandleRef.current?.play();
+      setAutoPauseAtSec(segment.endTime);
+      if (playerHandleRef.current?.playRange) {
+        playerHandleRef.current.playRange(segment.startTime, segment.endTime);
+      } else {
+        playerHandleRef.current?.seekTo(segment.startTime, true);
+        playerHandleRef.current?.play();
+      }
     }
   };
 
@@ -1387,6 +1404,7 @@ export default function App() {
                     onAdvanceToSegmentIndex={handleAdvanceToSegmentIndex}
                     triggerAnalyzeRef={triggerAnalyzeRef}
                     triggerRecordAgainRef={triggerRecordAgainRef}
+                    triggerStartListenRepeatRef={triggerStartListenRepeatRef}
                   />
                 )}
 
@@ -1434,15 +1452,19 @@ export default function App() {
                         setSelectedSegmentIds(matchedSegs.map((s) => s.id));
                         setShadowingMode('listen_repeat');
                         setLoopSegment(null);
-                        setAutoPauseAtSec(lastSeg.endTime);
-                        if (playerHandleRef.current?.playRange) {
-                          playerHandleRef.current.playRange(
-                            firstSeg.startTime,
-                            lastSeg.endTime
-                          );
+                        if (triggerStartListenRepeatRef.current) {
+                          triggerStartListenRepeatRef.current(matchedSegs);
                         } else {
-                          playerHandleRef.current?.seekTo(firstSeg.startTime, true);
-                          playerHandleRef.current?.play();
+                          setAutoPauseAtSec(lastSeg.endTime);
+                          if (playerHandleRef.current?.playRange) {
+                            playerHandleRef.current.playRange(
+                              firstSeg.startTime,
+                              lastSeg.endTime
+                            );
+                          } else {
+                            playerHandleRef.current?.seekTo(firstSeg.startTime, true);
+                            playerHandleRef.current?.play();
+                          }
                         }
                       } else {
                         handleStartShadowingSegment(firstSeg);

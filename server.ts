@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import {
   GEMINI_FLASH_LITE_MODEL,
@@ -26,7 +26,7 @@ import {
   getCachedTts,
   getCounts,
   getMaterial,
-  getRecordingPath,
+  getRecordingInfo,
   getSettings,
   importLocalStorage,
   initDb,
@@ -73,10 +73,57 @@ app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 25 * 1024 * 1024, // 25 MiB audio upload cap
+    fileSize: 30 * 1024 * 1024, // 30 MiB cap (within Nginx 32M limit)
     files: 1,
+    fieldSize: 5 * 1024 * 1024,
   },
 });
+
+function parseClientAcoustics(raw: unknown, fallbackDurationSec: number): WavAcoustics | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clamp = (val: unknown, min: number, max: number, fb: number) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+    };
+    const pitchContour = Array.isArray(parsed.pitchContour)
+      ? parsed.pitchContour
+          .slice(0, 120)
+          .map((v) => clamp(v, 0, 500, 0))
+      : [];
+    const durationSec = clamp(parsed.durationSec, 0, 7200, fallbackDurationSec);
+    const rmsDb = clamp(parsed.rmsDb, -120, 0, -28);
+    const isSilent = typeof parsed.isSilent === 'boolean' ? parsed.isSilent : rmsDb < -48;
+    return {
+      isValidWav: true,
+      isSilent,
+      durationSec,
+      rmsDb,
+      energyDb: clamp(parsed.energyDb ?? rmsDb, -120, 0, rmsDb),
+      energyDynamicRangeDb: clamp(parsed.energyDynamicRangeDb, 0, 60, 12),
+      pauseCount: Math.round(clamp(parsed.pauseCount, 0, 2000, 0)),
+      silenceRatio: clamp(parsed.silenceRatio, 0, 1, isSilent ? 1 : 0.25),
+      voicedFrames: Math.round(clamp(parsed.voicedFrames, 0, 100000, isSilent ? 0 : 25)),
+      f0StdHz: clamp(parsed.f0StdHz, 0, 200, 18),
+      f0StdSt: clamp(parsed.f0StdSt, 0, 24, 1.8),
+      f0MedianHz: clamp(parsed.f0MedianHz, 0, 500, 165),
+      pitchContour,
+      peakClipRatio: clamp(parsed.peakClipRatio, 0, 1, 0),
+      isClipped: Boolean(parsed.isClipped),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isWavBuffer(buf: Buffer): boolean {
+  return (
+    buf.length >= 44 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WAVE'
+  );
+}
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -413,21 +460,43 @@ app.post('/api/tts/pronounce', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.post('/api/shadowing/transcribe', upload.single('audio'), async (req, res) => {
-  const wavBuffer = req.file?.buffer;
+  const audioBuffer = req.file?.buffer;
+  const audioMimeType = req.file?.mimetype || 'audio/wav';
   const language: 'en' | 'ja' = req.body?.language === 'ja' ? 'ja' : 'en';
+  const fallbackDuration = Number(req.body?.duration_sec || 0) || 0;
 
-  if (!wavBuffer || wavBuffer.length === 0) {
+  if (!audioBuffer || audioBuffer.length === 0) {
     res.status(400).json({ error: 'Audio file is required.', detail: 'Audio file is required.' });
     return;
   }
 
-  const acoustics = analyzeWavAcoustics(wavBuffer);
+  const clientAcoustics = parseClientAcoustics(req.body?.client_acoustics_json, fallbackDuration);
+  const acoustics: WavAcoustics = isWavBuffer(audioBuffer)
+    ? analyzeWavAcoustics(audioBuffer)
+    : clientAcoustics || {
+        isValidWav: true,
+        isSilent: false,
+        durationSec: fallbackDuration,
+        rmsDb: -24,
+        energyDb: -24,
+        energyDynamicRangeDb: 12,
+        pauseCount: 0,
+        silenceRatio: 0.2,
+        voicedFrames: 25,
+        f0StdHz: 18,
+        f0StdSt: 1.8,
+        f0MedianHz: 165,
+        pitchContour: [],
+        peakClipRatio: 0,
+        isClipped: false,
+      };
+
   let recognizedText = '';
   let asrError: string | undefined;
 
   if (acoustics.isValidWav && !acoustics.isSilent) {
     try {
-      recognizedText = await transcribeAudioWithGemini(wavBuffer, language);
+      recognizedText = await transcribeAudioWithGemini(audioBuffer, language, audioMimeType);
     } catch (err) {
       asrError = err instanceof Error ? err.message : 'Gemini transcription failed.';
     }
@@ -449,6 +518,8 @@ app.post('/api/shadowing/transcribe', upload.single('audio'), async (req, res) =
 
 async function runShadowingEvaluation(params: {
   wavBuffer: Buffer | null;
+  audioMimeType?: string;
+  clientAcoustics?: WavAcoustics | null;
   targetText: string;
   recognizedText: string;
   language: 'en' | 'ja';
@@ -460,13 +531,14 @@ async function runShadowingEvaluation(params: {
   videoTitle?: string;
   segmentIds?: string[];
 }): Promise<Record<string, unknown>> {
-  const { wavBuffer, targetText, language, mode } = params;
+  const { wavBuffer, audioMimeType = 'audio/wav', clientAcoustics, targetText, language, mode } = params;
   let recognizedText = (params.recognizedText || '').trim();
 
+  const hasAudio = Boolean(wavBuffer && wavBuffer.length > 0);
   const acoustics: WavAcoustics =
-    wavBuffer && wavBuffer.length > 0
-      ? analyzeWavAcoustics(wavBuffer)
-      : {
+    hasAudio && isWavBuffer(wavBuffer!)
+      ? analyzeWavAcoustics(wavBuffer!)
+      : clientAcoustics || {
           isValidWav: true,
           isSilent: false,
           durationSec: params.durationSec || params.targetDurationSec || 2,
@@ -484,11 +556,11 @@ async function runShadowingEvaluation(params: {
           isClipped: false,
         };
 
-  // If no live transcript was captured and we have voiced WAV audio, transcribe with Gemini
-  if (!recognizedText && wavBuffer && wavBuffer.length > 44 && isGeminiConfigured()) {
+  // If no live transcript was captured and we have voiced audio, transcribe with Gemini
+  if (!recognizedText && hasAudio && wavBuffer!.length > 44 && isGeminiConfigured()) {
     if (acoustics.isValidWav && !acoustics.isSilent) {
       try {
-        recognizedText = await transcribeAudioWithGemini(wavBuffer, language);
+        recognizedText = await transcribeAudioWithGemini(wavBuffer!, language, audioMimeType);
       } catch {
         // Proceed cleanly to deterministic scorer
       }
@@ -503,20 +575,21 @@ async function runShadowingEvaluation(params: {
     targetDurationSec: params.targetDurationSec || acoustics.durationSec || 2,
     acoustics,
     mode,
-    simulatedTake: !wavBuffer || wavBuffer.length === 0,
+    simulatedTake: !hasAudio,
   });
 
   // Native audio pronunciation coaching via gemini-4-hydrogen (NEVER alters numeric scores)
   if (
     report.hardGateTriggered === false &&
-    wavBuffer &&
-    wavBuffer.length > 44 &&
+    hasAudio &&
+    wavBuffer!.length > 44 &&
     isGeminiConfigured()
   ) {
     try {
       const coaching = await generateNativeAudioCoaching({
         detReport: report,
-        wavBuffer,
+        wavBuffer: wavBuffer!,
+        audioMimeType,
         language,
         mode,
       });
@@ -528,8 +601,8 @@ async function runShadowingEvaluation(params: {
   }
 
   // Persist audio bytes so playback works in PerformanceReport & History
-  if (wavBuffer && wavBuffer.length > 44) {
-    const recordingId = saveAudioRecordingBytes(wavBuffer);
+  if (hasAudio && wavBuffer!.length > 44) {
+    const recordingId = saveAudioRecordingBytes(wavBuffer!, audioMimeType);
     report.recordingId = recordingId;
     report.audioUrl = `/api/audio/${recordingId}`;
   }
@@ -565,6 +638,7 @@ app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
       meanConfRaw !== undefined && meanConfRaw !== null && meanConfRaw !== ''
         ? Number(meanConfRaw)
         : null;
+    const clientAcoustics = parseClientAcoustics(body.client_acoustics_json, durationSec);
 
     let segmentIds: string[] | undefined;
     if (typeof body.segment_ids === 'string' && body.segment_ids.trim()) {
@@ -583,6 +657,8 @@ app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
 
     const report = await runShadowingEvaluation({
       wavBuffer: req.file?.buffer ?? null,
+      audioMimeType: req.file?.mimetype || 'audio/wav',
+      clientAcoustics,
       targetText,
       recognizedText,
       language,
@@ -758,14 +834,14 @@ app.get('/api/audio/:recordingId', (req, res) => {
     res.status(400).json({ error: 'Invalid recording ID.' });
     return;
   }
-  const filePath = getRecordingPath(recordingId);
-  if (!filePath) {
+  const info = getRecordingInfo(recordingId);
+  if (!info) {
     res.status(404).json({ error: 'Recording not found.' });
     return;
   }
-  res.setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Content-Type', info.mimeType);
   res.setHeader('Cache-Control', 'private, max-age=3600');
-  res.sendFile(filePath);
+  res.sendFile(info.filePath);
 });
 
 app.post('/api/v1/localStorage-import', (req, res) => {
@@ -777,6 +853,19 @@ app.post('/api/v1/localStorage-import', (req, res) => {
 // JSON 404 fallback for unknown /api routes (prevents returning HTML to API callers)
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// Express JSON error middleware for /api/* (catches Multer LIMIT_FILE_SIZE & malformed JSON cleanly)
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'LIMIT_FILE_SIZE') {
+    res.status(413).json({
+      error: 'Uploaded audio exceeds the 30 MB server limit. Please retry with compressed audio.',
+      detail: 'Uploaded audio exceeds the 30 MB server limit. Please retry with compressed audio.',
+    });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : 'Unexpected server error.';
+  res.status(400).json({ error: msg, detail: msg });
 });
 
 // ---------------------------------------------------------------------------

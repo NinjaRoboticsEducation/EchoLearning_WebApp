@@ -728,36 +728,90 @@ export async function lookupDictionaryWithGemini(params: {
 }
 
 // ---------------------------------------------------------------------------
+// Audio Part Helper (Inline for <=10MB, Gemini Files API for >10MB)
+// ---------------------------------------------------------------------------
+
+const INLINE_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
+
+function normalizeAudioMimeType(mimeType?: string): string {
+  const lower = (mimeType || 'audio/wav').toLowerCase().split(';')[0].trim();
+  if (['audio/wav', 'audio/x-wav', 'audio/webm', 'audio/mp4', 'audio/m4a', 'audio/ogg', 'audio/mpeg'].includes(lower)) {
+    return lower === 'audio/x-wav' ? 'audio/wav' : lower;
+  }
+  return 'audio/wav';
+}
+
+async function withGeminiAudioPart<T>(
+  audioBuffer: Buffer,
+  rawMimeType: string | undefined,
+  run: (part: { inlineData?: { mimeType: string; data: string }; fileData?: { fileUri: string; mimeType: string } }) => Promise<T>
+): Promise<T> {
+  const mimeType = normalizeAudioMimeType(rawMimeType);
+  if (audioBuffer.length <= INLINE_AUDIO_MAX_BYTES) {
+    return run({
+      inlineData: {
+        mimeType,
+        data: audioBuffer.toString('base64'),
+      },
+    });
+  }
+
+  // Use Gemini Files API for large recordings so base64 inlineData never exceeds the 20MB limit
+  const ai = getAi();
+  const blob = new Blob([new Uint8Array(audioBuffer)], { type: mimeType });
+  const uploaded = await withGeminiRetry(() =>
+    ai.files.upload({
+      file: blob,
+      config: { mimeType },
+    })
+  );
+
+  try {
+    if (!uploaded.uri) {
+      throw new GeminiApiError('Gemini Files API upload did not return a file URI.', 500);
+    }
+    return await run({
+      fileData: {
+        fileUri: uploaded.uri,
+        mimeType,
+      },
+    });
+  } finally {
+    if (uploaded.name) {
+      void ai.files.delete({ name: uploaded.name }).catch(() => {});
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 3. Post-Recording Audio Transcription Fallback (gemini-3.5-transcribe)
 // ---------------------------------------------------------------------------
 
 export async function transcribeAudioWithGemini(
-  wavBuffer: Buffer,
-  language: 'en' | 'ja'
+  audioBuffer: Buffer,
+  language: 'en' | 'ja',
+  mimeType = 'audio/wav'
 ): Promise<string> {
   const ai = getAi();
   const langLabel = language === 'ja' ? 'Japanese' : 'English';
 
-  const response = await withGeminiRetry(() =>
-    ai.models.generateContent({
-      model: GEMINI_TRANSCRIBE_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'audio/wav',
-                data: wavBuffer.toString('base64'),
+  const response = await withGeminiAudioPart(audioBuffer, mimeType, (audioPart) =>
+    withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: GEMINI_TRANSCRIBE_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              audioPart,
+              {
+                text: `Transcribe the spoken ${langLabel} speech in this audio verbatim. Return ONLY the exact spoken words with natural punctuation—no commentary, no translation, and if there is only silence or noise return an empty string.`,
               },
-            },
-            {
-              text: `Transcribe the spoken ${langLabel} speech in this audio verbatim. Return ONLY the exact spoken words with natural punctuation—no commentary, no translation, and if there is only silence or noise return an empty string.`,
-            },
-          ],
-        },
-      ],
-    })
+            ],
+          },
+        ],
+      })
+    )
   );
 
   return cleanAsrRepetitions((response.text || '').trim());
@@ -805,20 +859,31 @@ const AUDIO_COACHING_SCHEMA: Schema = {
 export async function generateNativeAudioCoaching(params: {
   detReport: Record<string, unknown>;
   wavBuffer: Buffer;
+  audioMimeType?: string;
   language: 'en' | 'ja';
   mode: 'listen_repeat' | 'simultaneous';
 }): Promise<AudioCoachingFeedback> {
-  const { detReport, wavBuffer, language, mode } = params;
+  const { detReport, wavBuffer, audioMimeType, language, mode } = params;
   const ai = getAi();
 
   const dims = (detReport.dimensions || {}) as Record<string, unknown>;
+  // Truncate very long scripts (>3000 chars) in the prompt so context stays focused while full audio is inspected
+  const rawTarget = String(detReport.targetText || '');
+  const rawRecognized = String(detReport.recognizedTranscript || '');
+  const targetSample =
+    rawTarget.length > 3000 ? `${rawTarget.slice(0, 1800)} ... ${rawTarget.slice(-1000)}` : rawTarget;
+  const recognizedSample =
+    rawRecognized.length > 3000
+      ? `${rawRecognized.slice(0, 1800)} ... ${rawRecognized.slice(-1000)}`
+      : rawRecognized;
+
   const prompt = [
     'You are an expert English/Japanese shadowing pronunciation coach listening directly to the learner’s raw audio recording.',
     'Numeric scores were already computed deterministically—DO NOT invent or contradict numeric scores. Focus purely on specific audible phonetic, mora/stress, rhythm, and intonation coaching.',
     `Language: ${language === 'ja' ? 'Japanese' : 'English'}`,
     `Mode: ${mode}`,
-    `Target text: ${String(detReport.targetText || '')}`,
-    `Recognized transcript: ${String(detReport.recognizedTranscript || '')}`,
+    `Target text: ${targetSample}`,
+    `Recognized transcript: ${recognizedSample}`,
     `Deterministic telemetry: overall=${detReport.overallScore}%, accuracy=${dims.contentAccuracy}%, pronunciation=${dims.pronunciation}%, fluency=${dims.fluency}%, prosody=${dims.prosody}%, speechRate=${detReport.speechRateValue} ${detReport.speechRateUnit} (target ${detReport.targetRateValue}), F0_std=${detReport.f0StdSt} ST, unplannedPauses=${detReport.unplannedPauseCount}.`,
     'Instructions:',
     language === 'ja'
@@ -830,30 +895,24 @@ export async function generateNativeAudioCoaching(params: {
     '- Return one warm, specific 1–2 sentence `encouragement`.',
   ].join('\n');
 
-  const response = await withGeminiRetry(() =>
-    ai.models.generateContent({
-      model: GEMINI_HYDROGEN_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'audio/wav',
-                data: wavBuffer.toString('base64'),
-              },
-            },
-            { text: prompt },
-          ],
+  const response = await withGeminiAudioPart(wavBuffer, audioMimeType, (audioPart) =>
+    withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: GEMINI_HYDROGEN_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [audioPart, { text: prompt }],
+          },
+        ],
+        config: {
+          // NOTE: gemini-4-hydrogen uses default sampling; NEVER pass temperature/topP/topK
+          thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+          responseMimeType: 'application/json',
+          responseSchema: AUDIO_COACHING_SCHEMA,
         },
-      ],
-      config: {
-        // NOTE: gemini-4-hydrogen uses default sampling; NEVER pass temperature/topP/topK
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: AUDIO_COACHING_SCHEMA,
-      },
-    })
+      })
+    )
   );
 
   const parsed = JSON.parse(response.text || '{}') as Partial<AudioCoachingFeedback>;

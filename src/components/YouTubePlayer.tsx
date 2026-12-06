@@ -20,6 +20,7 @@ declare global {
 export interface YouTubePlayerHandle {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   playRange: (startSec: number, endSec: number) => void;
+  playRanges?: (ranges: Array<{ startTime: number; endTime: number }>) => void;
   play: () => void;
   pause: () => void;
   getCurrentTime: () => number;
@@ -132,14 +133,23 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
     targetEnd: number;
     armedAtMs: number;
     hasReachedRange: boolean;
-    retriedSeek: boolean;
+    seekAttempts: number;
+    lastSeekAtMs: number;
   } | null>(null);
 
+  const rangeQueueRef = useRef<Array<{ startTime: number; endTime: number }>>([]);
   const autoPauseRef = useRef<number | null>(autoPauseAtSec);
+  const prevAutoPausePropRef = useRef<number | null>(autoPauseAtSec);
+
   useEffect(() => {
+    if (autoPauseAtSec === prevAutoPausePropRef.current) {
+      return;
+    }
+    prevAutoPausePropRef.current = autoPauseAtSec;
     autoPauseRef.current = autoPauseAtSec;
     if (autoPauseAtSec === null) {
       seekGuardRef.current = null;
+      rangeQueueRef.current = [];
     }
   }, [autoPauseAtSec]);
 
@@ -203,13 +213,16 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                   }
                 },
                 playRange: (startSec: number, endSec: number) => {
+                  rangeQueueRef.current = [];
                   autoPauseRef.current = endSec;
+                  const now = Date.now();
                   seekGuardRef.current = {
                     targetStart: startSec,
                     targetEnd: endSec,
-                    armedAtMs: Date.now(),
+                    armedAtMs: now,
                     hasReachedRange: false,
-                    retriedSeek: false,
+                    seekAttempts: 1,
+                    lastSeekAtMs: now,
                   };
                   if (ytPlayerRef.current?.seekTo) {
                     ytPlayerRef.current.seekTo(startSec, true);
@@ -218,11 +231,39 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                   }
                   ytPlayerRef.current?.playVideo?.();
                 },
+                playRanges: (ranges: Array<{ startTime: number; endTime: number }>) => {
+                  const valid = ranges.filter(
+                    (r) =>
+                      Number.isFinite(r.startTime) &&
+                      Number.isFinite(r.endTime) &&
+                      r.endTime > r.startTime + 0.05
+                  );
+                  if (valid.length === 0) return;
+                  const [first, ...rest] = valid;
+                  rangeQueueRef.current = rest;
+                  autoPauseRef.current = first.endTime;
+                  const now = Date.now();
+                  seekGuardRef.current = {
+                    targetStart: first.startTime,
+                    targetEnd: first.endTime,
+                    armedAtMs: now,
+                    hasReachedRange: false,
+                    seekAttempts: 1,
+                    lastSeekAtMs: now,
+                  };
+                  if (ytPlayerRef.current?.seekTo) {
+                    ytPlayerRef.current.seekTo(first.startTime, true);
+                    lastReportedTimeRef.current = first.startTime;
+                    onTimeUpdateRef.current(first.startTime);
+                  }
+                  ytPlayerRef.current?.playVideo?.();
+                },
                 play: () => {
                   ytPlayerRef.current?.playVideo?.();
                 },
                 pause: () => {
                   seekGuardRef.current = null;
+                  rangeQueueRef.current = [];
                   ytPlayerRef.current?.pauseVideo?.();
                 },
                 getCurrentTime: () => {
@@ -248,6 +289,22 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                 onPlaybackRateChange(event.target.getPlaybackRate?.() ?? 1);
               }
               if (event.data === YTState.PLAYING) {
+                // Re-enforce seek if YouTube ignored pre-play seekTo on a CUED/UNSTARTED player
+                const guard = seekGuardRef.current;
+                if (guard && !guard.hasReachedRange && typeof event.target?.getCurrentTime === 'function') {
+                  const cur = event.target.getCurrentTime();
+                  if (
+                    typeof cur === 'number' &&
+                    !Number.isNaN(cur) &&
+                    (cur < guard.targetStart - 1.2 || cur > guard.targetEnd - 0.12) &&
+                    guard.seekAttempts < 4 &&
+                    Date.now() - guard.lastSeekAtMs >= 300
+                  ) {
+                    guard.seekAttempts += 1;
+                    guard.lastSeekAtMs = Date.now();
+                    event.target.seekTo?.(guard.targetStart, true);
+                  }
+                }
                 onPlayStateChangeRef.current(true);
               } else if (event.data === YTState.ENDED) {
                 onPlayStateChangeRef.current(false);
@@ -303,21 +360,25 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
         if (typeof t === 'number' && !Number.isNaN(t)) {
           const guard = seekGuardRef.current;
           if (guard && !guard.hasReachedRange) {
-            if (
-              t < guard.targetStart - 1.2 &&
-              guard.targetStart > 1.0 &&
-              !guard.retriedSeek
-            ) {
-              guard.retriedSeek = true;
-              player.seekTo(guard.targetStart, true);
-              return;
-            }
-            const clipDuration = guard.targetEnd - guard.targetStart;
+            const now = Date.now();
             const inRange =
               t >= guard.targetStart - 1.5 && t <= guard.targetEnd - 0.12;
-            const shortClipTimedOut =
-              clipDuration < 0.5 && Date.now() - guard.armedAtMs > 1800;
-            if (inRange || shortClipTimedOut) {
+            const settledTimeout = now - guard.armedAtMs > 2800;
+
+            if (inRange) {
+              guard.hasReachedRange = true;
+            } else if (
+              (t < guard.targetStart - 1.2 || t > guard.targetEnd - 0.12) &&
+              guard.seekAttempts < 4 &&
+              now - guard.lastSeekAtMs >= 450
+            ) {
+              // Retry seek in BOTH directions (before targetStart OR past targetEnd)
+              guard.seekAttempts += 1;
+              guard.lastSeekAtMs = now;
+              player.seekTo(guard.targetStart, true);
+              return;
+            } else if (settledTimeout && t >= guard.targetStart - 1.5) {
+              // Escape hatch: never deadlock auto-pause if playback already reached or passed targetEnd
               guard.hasReachedRange = true;
             } else {
               return;
@@ -333,6 +394,25 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
             autoPauseRef.current !== null &&
             t >= autoPauseRef.current - 0.08
           ) {
+            // If additional non-contiguous ranges are queued, advance cleanly to the next block
+            if (rangeQueueRef.current.length > 0) {
+              const nextRange = rangeQueueRef.current.shift()!;
+              const now = Date.now();
+              autoPauseRef.current = nextRange.endTime;
+              seekGuardRef.current = {
+                targetStart: nextRange.startTime,
+                targetEnd: nextRange.endTime,
+                armedAtMs: now,
+                hasReachedRange: false,
+                seekAttempts: 1,
+                lastSeekAtMs: now,
+              };
+              player.seekTo(nextRange.startTime, true);
+              lastReportedTimeRef.current = nextRange.startTime;
+              onTimeUpdateRef.current(nextRange.startTime);
+              return;
+            }
+
             autoPauseRef.current = null;
             seekGuardRef.current = null;
             player.pauseVideo();

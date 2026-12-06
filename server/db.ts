@@ -520,24 +520,55 @@ export function clearVocabItems(): number {
 // History & Audio Recordings
 // ---------------------------------------------------------------------------
 
-export function saveAudioRecordingBytes(wavBytes: Buffer): string {
+const AUDIO_EXT_TO_MIME: Record<string, string> = {
+  '.wav': 'audio/wav',
+  '.webm': 'audio/webm',
+  '.mp4': 'audio/mp4',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+};
+
+function extensionFromMime(mimeType?: string): string {
+  const lower = (mimeType || '').toLowerCase();
+  if (lower.includes('webm')) return '.webm';
+  if (lower.includes('mp4') || lower.includes('m4a')) return '.mp4';
+  if (lower.includes('ogg')) return '.ogg';
+  return '.wav';
+}
+
+export function saveAudioRecordingBytes(audioBytes: Buffer, mimeType = 'audio/wav'): string {
   const audioDir = getAudioDir();
   fs.mkdirSync(audioDir, { recursive: true });
+  const ext = extensionFromMime(mimeType);
   const recordingId = `rec_${crypto.randomBytes(8).toString('hex')}`;
-  const outPath = path.resolve(audioDir, `${recordingId}.wav`);
+  const outPath = path.resolve(audioDir, `${recordingId}${ext}`);
   if (!outPath.startsWith(audioDir + path.sep)) {
     throw new Error('Invalid recording output path.');
   }
-  fs.writeFileSync(outPath, wavBytes);
+  fs.writeFileSync(outPath, audioBytes);
   return recordingId;
 }
 
-export function getRecordingPath(recordingId: string): string | null {
+export function getRecordingInfo(
+  recordingId: string
+): { filePath: string; mimeType: string } | null {
   if (!SAFE_ID_REGEX.test(recordingId)) return null;
   const audioDir = getAudioDir();
-  const candidate = path.resolve(audioDir, `${recordingId}.wav`);
-  if (!candidate.startsWith(audioDir + path.sep)) return null;
-  return fs.existsSync(candidate) ? candidate : null;
+  for (const ext of ['.wav', '.webm', '.mp4', '.ogg']) {
+    const candidate = path.resolve(audioDir, `${recordingId}${ext}`);
+    if (!candidate.startsWith(audioDir + path.sep)) continue;
+    if (fs.existsSync(candidate)) {
+      return {
+        filePath: candidate,
+        mimeType: AUDIO_EXT_TO_MIME[ext] || 'audio/wav',
+      };
+    }
+  }
+  return null;
+}
+
+export function getRecordingPath(recordingId: string): string | null {
+  return getRecordingInfo(recordingId)?.filePath ?? null;
 }
 
 export function listHistoryReports(): Array<Record<string, unknown>> {

@@ -27,7 +27,8 @@ import {
 import {
   blobToBase64,
   cleanRepetitionLoops,
-  computePcmTelemetry,
+  ClientPcmAcoustics,
+  computeFullPcmAcoustics,
   concatFloat32Arrays,
   downsampleTo16kMono,
   encodeWav16kMono,
@@ -98,10 +99,51 @@ interface ShadowingStudioProps {
   ) => TranscriptSegment | null;
   triggerAnalyzeRef?: React.MutableRefObject<(() => void) | null>;
   triggerRecordAgainRef?: React.MutableRefObject<(() => void) | null>;
+  triggerStartListenRepeatRef?: React.MutableRefObject<
+    ((segments: TranscriptSegment[]) => void) | null
+  >;
 }
 
 const MAX_RECORDING_SEC = 3600;
 const LIVE_VAD_SILENCE_MS = 650;
+const COMPRESSED_UPLOAD_THRESHOLD_BYTES = 12 * 1024 * 1024;
+const INLINE_DATA_URL_MAX_BYTES = 4 * 1024 * 1024;
+
+function buildContiguousRanges(
+  segs: TranscriptSegment[]
+): Array<{ startTime: number; endTime: number }> {
+  if (!segs || segs.length === 0) return [];
+  const sorted = [...segs].sort((a, b) => a.startTime - b.startTime || a.index - b.index);
+  const ranges: Array<{ startTime: number; endTime: number; lastIndex: number }> = [];
+  for (const seg of sorted) {
+    const start = Math.max(0, seg.startTime);
+    const end = Math.max(start + 0.4, seg.endTime);
+    const prev = ranges[ranges.length - 1];
+    if (prev && (seg.index === prev.lastIndex + 1 || start <= prev.endTime + 1.5)) {
+      prev.endTime = Math.max(prev.endTime, end);
+      prev.lastIndex = seg.index;
+    } else {
+      ranges.push({ startTime: start, endTime: end, lastIndex: seg.index });
+    }
+  }
+  return ranges.map(({ startTime, endTime }) => ({ startTime, endTime }));
+}
+
+function pickUploadAudio(
+  wavBlob: Blob,
+  rawBlob: Blob | null
+): { blob: Blob; filename: string; isCompressed: boolean } {
+  if (wavBlob.size > COMPRESSED_UPLOAD_THRESHOLD_BYTES && rawBlob && rawBlob.size > 0) {
+    const mime = (rawBlob.type || '').toLowerCase();
+    const filename = mime.includes('mp4')
+      ? 'take.mp4'
+      : mime.includes('ogg')
+      ? 'take.ogg'
+      : 'take.webm';
+    return { blob: rawBlob, filename, isCompressed: true };
+  }
+  return { blob: wavBlob, filename: 'take.wav', isCompressed: false };
+}
 
 function extractChunkWordConfidences(data: Record<string, any>): number[] {
   const confs: number[] = [];
@@ -344,6 +386,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
   onAdvanceToSegmentIndex,
   triggerAnalyzeRef,
   triggerRecordAgainRef,
+  triggerStartListenRepeatRef,
 }) => {
   const [sessionState, setSessionState] = useState<RecordingSessionState>('idle');
   const sessionStateRef = useRef<RecordingSessionState>('idle');
@@ -369,7 +412,11 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     useState<TranscriptSegment[] | null>(null);
   const [videoEndedDuringRecording, setVideoEndedDuringRecording] = useState(false);
   const videoEndedAtStartRef = useRef<number>(0);
+  const videoEndedCountRef = useRef<number>(videoEndedCount);
+  videoEndedCountRef.current = videoEndedCount;
   const autoPauseAtStartRef = useRef<number>(0);
+  const autoPauseTriggerCountRef = useRef<number>(autoPauseTriggerCount);
+  autoPauseTriggerCountRef.current = autoPauseTriggerCount;
   const [consecutiveTakeState, setConsecutiveTakeState] = useState<{
     segmentKey: string;
     count: number;
@@ -378,6 +425,8 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const recordedRawBlobRef = useRef<Blob | null>(null);
+  const recordedAcousticsRef = useRef<ClientPcmAcoustics | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -420,10 +469,19 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
   const targetText = effectiveSegments
     .map((s) => s.text)
     .join(language === 'ja' ? '' : ' ');
-  const startSec = effectiveSegments[0]?.startTime || 0;
+  const listenRanges = buildContiguousRanges(effectiveSegments);
+  const startSec = listenRanges[0]?.startTime ?? effectiveSegments[0]?.startTime ?? 0;
   const endSec =
-    effectiveSegments[effectiveSegments.length - 1]?.endTime || startSec + 6;
-  const targetDurationSec = Math.max(2, endSec - startSec);
+    listenRanges[listenRanges.length - 1]?.endTime ??
+    effectiveSegments[effectiveSegments.length - 1]?.endTime ??
+    startSec + 6;
+  const targetDurationSec =
+    mode === 'listen_repeat' && listenRanges.length > 0
+      ? Math.max(
+          2,
+          listenRanges.reduce((sum, r) => sum + Math.max(0.5, r.endTime - r.startTime), 0)
+        )
+      : Math.max(2, endSec - startSec);
 
   const isBusy = [
     'permission',
@@ -746,9 +804,10 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     ) {
       return;
     }
-    if (sessionState === 'listening') {
+    if (sessionStateRef.current === 'listening') {
+      autoPauseAtStartRef.current = autoPauseTriggerCount;
       onSetAutoPauseAtSec(null);
-      startMicrophoneCapture(pendingSnapshotRef.current || undefined);
+      void startMicrophoneCapture(pendingSnapshotRef.current || undefined);
     }
   }, [autoPauseTriggerCount]);
 
@@ -757,12 +816,14 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     if (videoEndedCount <= 0 || videoEndedCount <= videoEndedAtStartRef.current) {
       return;
     }
-    if (mode === 'listen_repeat' && sessionState === 'listening') {
+    const activeMode = pendingSnapshotRef.current?.mode || mode;
+    if (activeMode === 'listen_repeat' && sessionStateRef.current === 'listening') {
+      videoEndedAtStartRef.current = videoEndedCount;
       onSetAutoPauseAtSec(null);
-      startMicrophoneCapture(pendingSnapshotRef.current || undefined);
+      void startMicrophoneCapture(pendingSnapshotRef.current || undefined);
     } else if (
-      mode === 'simultaneous' &&
-      (sessionState === 'recording' || sessionState === 'paused')
+      activeMode === 'simultaneous' &&
+      (sessionStateRef.current === 'recording' || sessionStateRef.current === 'paused')
     ) {
       // Simultaneous mode NEVER auto-stops on video end; display subtle hint until user clicks Finish Recording
       setVideoEndedDuringRecording(true);
@@ -778,6 +839,8 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
       setFinalizeError(null);
       setPreviewResult(null);
       setRecordedWavBlob(null);
+      recordedRawBlobRef.current = null;
+      recordedAcousticsRef.current = null;
       revokeActiveAudioUrl();
       setRecordedAudioUrl(null);
       setTakeSnapshot(null);
@@ -794,12 +857,21 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
   }, [recordingSec, sessionState]);
 
   const createSnapshot = (segs: TranscriptSegment[], currentMode: ShadowingMode): TakeSnapshot => {
-    const sStart = segs[0]?.startTime || 0;
-    const sEnd = segs[segs.length - 1]?.endTime || sStart + 6;
+    const ranges = buildContiguousRanges(segs);
+    const sStart = ranges[0]?.startTime ?? segs[0]?.startTime ?? 0;
+    const sEnd =
+      ranges[ranges.length - 1]?.endTime ?? segs[segs.length - 1]?.endTime ?? sStart + 6;
+    const totalDur =
+      currentMode === 'listen_repeat' && ranges.length > 0
+        ? Math.max(
+            2,
+            ranges.reduce((sum, r) => sum + Math.max(0.5, r.endTime - r.startTime), 0)
+          )
+        : Math.max(2, sEnd - sStart);
     return {
       targetText: segs.map((s) => s.text).join(language === 'ja' ? '' : ' '),
       segmentIds: segs.map((s) => s.id),
-      targetDurationSec: Math.max(2, sEnd - sStart),
+      targetDurationSec: totalDur,
       mode: currentMode,
       language,
       startSec: sStart,
@@ -859,11 +931,16 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
       const liveFinalText = await finishLiveAsrSocket();
       if (generation !== captureGeneration.current) return;
 
+      recordedRawBlobRef.current = rawBlob && rawBlob.size > 0 ? rawBlob : null;
+      recordedAcousticsRef.current = null;
+
       let fullWavBlob: Blob;
       let durationSec = durationFallback;
       let rmsDb = -60;
       let isSilent = true;
       let silenceRatio = 1.0;
+      let pauseCount = 0;
+      let pitchContour: number[] | undefined;
 
       if (pcmChunksRef.current.length > 0) {
         let fullPcm = concatFloat32Arrays(pcmChunksRef.current);
@@ -892,13 +969,18 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
           }
         }
 
-        const fullTelemetry = computePcmTelemetry(fullPcm, 16000);
+        const fullAcoustics = computeFullPcmAcoustics(fullPcm, 16000);
+        recordedAcousticsRef.current = fullAcoustics;
         fullWavBlob = float32ToPcm16Wav(fullPcm, 16000);
         durationSec =
-          fullTelemetry.durationSec > 0 ? fullTelemetry.durationSec : durationFallback;
-        rmsDb = fullTelemetry.rmsDb;
-        isSilent = fullTelemetry.isSilent;
-        silenceRatio = fullTelemetry.silenceRatio;
+          fullAcoustics.durationSec > 0 ? fullAcoustics.durationSec : durationFallback;
+        rmsDb = fullAcoustics.rmsDb;
+        isSilent = fullAcoustics.isSilent;
+        silenceRatio = fullAcoustics.silenceRatio;
+        pauseCount = fullAcoustics.pauseCount;
+        if (fullAcoustics.pitchContour.length > 0) {
+          pitchContour = fullAcoustics.pitchContour;
+        }
       } else {
         const encoded = await encodeWav16kMono(rawBlob);
         if (generation !== captureGeneration.current) return;
@@ -919,8 +1001,6 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         liveFinalText || liveAsrTextRef.current.trim()
       );
       let asrError = liveAsrErrorRef.current || undefined;
-      let pauseCount = 0;
-      let pitchContour: number[] | undefined;
       let wordConfidences: number[] = [];
       let meanConfidence: number | undefined;
 
@@ -928,12 +1008,20 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
       if (!recognizedText && !isSilent) {
         const controller = new AbortController();
         streamAbortControllersRef.current.add(controller);
-        const timeoutId = window.setTimeout(() => controller.abort(), 45000);
+        const timeoutId = window.setTimeout(() => controller.abort(), 120000);
         try {
+          const upload = pickUploadAudio(fullWavBlob, recordedRawBlobRef.current);
           const form = new FormData();
-          form.append('audio', fullWavBlob, 'take.wav');
+          form.append('audio', upload.blob, upload.filename);
           form.append('language', snapshot.language);
           form.append('target_text', snapshot.targetText);
+          form.append('duration_sec', String(durationSec));
+          if (recordedAcousticsRef.current) {
+            form.append(
+              'client_acoustics_json',
+              JSON.stringify(recordedAcousticsRef.current)
+            );
+          }
 
           const res = await fetch('/api/shadowing/transcribe', {
             method: 'POST',
@@ -941,20 +1029,24 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
             signal: controller.signal,
           });
           if (generation !== captureGeneration.current) return;
-          const data = await res.json().catch(() => ({}));
+          const contentType = res.headers.get('content-type') || '';
+          const data = contentType.includes('application/json')
+            ? await res.json().catch(() => ({}))
+            : {};
           if (generation !== captureGeneration.current) return;
 
           if (!res.ok) {
             asrError =
               typeof data?.detail === 'string'
                 ? data.detail
-                : data?.error || `Gemini speech transcription failed (HTTP ${res.status}).`;
+                : data?.error ||
+                  `Gemini speech transcription failed (HTTP ${res.status}).`;
           } else {
             recognizedText = cleanRepetitionLoops(String(data.recognizedText ?? ''));
             isSilent = Boolean(data.isSilent);
             durationSec = Number(data.durationSec ?? durationSec);
             rmsDb = Number(data.rmsDb ?? rmsDb);
-            pauseCount = Number(data.pauseCount ?? 0);
+            pauseCount = Number(data.pauseCount ?? pauseCount);
             silenceRatio = Number(data.silenceRatio ?? silenceRatio);
             if (Array.isArray(data.pitchContour) && data.pitchContour.length > 0) {
               pitchContour = data.pitchContour;
@@ -1223,41 +1315,72 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     updateSessionState('idle');
   };
 
+  const startListenRepeatForSegments = async (practiceSegs: TranscriptSegment[]) => {
+    const validSegs = practiceSegs.length > 0 ? practiceSegs : [activeSegment];
+    if (!validSegs[0]) return;
+
+    // Cancel any active recording/capture before arming a new Listen & Repeat take
+    captureGeneration.current += 1;
+    stopAllCaptureResources();
+    resetStreamingState();
+    setMicError(null);
+    setFinalizeError(null);
+    setPreviewResult(null);
+    setRecordedWavBlob(null);
+    recordedRawBlobRef.current = null;
+    recordedAcousticsRef.current = null;
+    revokeActiveAudioUrl();
+    setRecordedAudioUrl(null);
+    setCapturedSimultaneousSegments(null);
+    setVideoEndedDuringRecording(false);
+    videoEndedAtStartRef.current = videoEndedCountRef.current;
+
+    const ranges = buildContiguousRanges(validSegs);
+    const firstSeg = validSegs[0];
+    const lastRange = ranges[ranges.length - 1] || {
+      startTime: firstSeg.startTime,
+      endTime: firstSeg.endTime,
+    };
+    onAdvanceToSegmentIndex?.(firstSeg.index);
+
+    const snap = createSnapshot(validSegs, 'listen_repeat');
+    pendingSnapshotRef.current = snap;
+    setTakeSnapshot(snap);
+
+    if (playerHandleRef.current) {
+      autoPauseAtStartRef.current = autoPauseTriggerCountRef.current;
+      onClearLoopSegment();
+      onSetAutoPauseAtSec(lastRange.endTime);
+      if (ranges.length > 1 && playerHandleRef.current.playRanges) {
+        playerHandleRef.current.playRanges(ranges);
+      } else if (playerHandleRef.current.playRange) {
+        playerHandleRef.current.playRange(ranges[0].startTime, lastRange.endTime);
+      } else {
+        playerHandleRef.current.seekTo(ranges[0].startTime, true);
+        playerHandleRef.current.play();
+      }
+      updateSessionState('listening');
+    } else {
+      await startMicrophoneCapture(snap);
+    }
+  };
+
   const handleStartSession = async () => {
     setMicError(null);
     setFinalizeError(null);
     setPreviewResult(null);
     setRecordedWavBlob(null);
+    recordedRawBlobRef.current = null;
+    recordedAcousticsRef.current = null;
     revokeActiveAudioUrl();
     setRecordedAudioUrl(null);
     setCapturedSimultaneousSegments(null);
     setVideoEndedDuringRecording(false);
-    videoEndedAtStartRef.current = videoEndedCount;
+    videoEndedAtStartRef.current = videoEndedCountRef.current;
 
     if (mode === 'listen_repeat') {
       const practiceSegs = targetSegments.length > 0 ? targetSegments : [activeSegment];
-      const firstSeg = practiceSegs[0];
-      const lastSeg = practiceSegs[practiceSegs.length - 1];
-      onAdvanceToSegmentIndex?.(firstSeg.index);
-
-      const snap = createSnapshot(practiceSegs, 'listen_repeat');
-      pendingSnapshotRef.current = snap;
-      setTakeSnapshot(snap);
-
-      if (playerHandleRef.current) {
-        autoPauseAtStartRef.current = autoPauseTriggerCount;
-        onClearLoopSegment();
-        onSetAutoPauseAtSec(lastSeg.endTime);
-        if (playerHandleRef.current.playRange) {
-          playerHandleRef.current.playRange(firstSeg.startTime, lastSeg.endTime);
-        } else {
-          playerHandleRef.current.seekTo(firstSeg.startTime, true);
-          playerHandleRef.current.play();
-        }
-        updateSessionState('listening');
-      } else {
-        await startMicrophoneCapture(snap);
-      }
+      await startListenRepeatForSegments(practiceSegs);
     } else {
       onSetAutoPauseAtSec(null);
       onClearLoopSegment();
@@ -1327,39 +1450,12 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     const nextIdx = lastSeg ? lastSeg.index + 1 : activeSegment.index + 1;
     if (nextIdx >= allSegments.length) return;
 
-    setMicError(null);
-    setFinalizeError(null);
-    setPreviewResult(null);
-    setRecordedWavBlob(null);
-    revokeActiveAudioUrl();
-    setRecordedAudioUrl(null);
-    setCapturedSimultaneousSegments(null);
-    setVideoEndedDuringRecording(false);
-    videoEndedAtStartRef.current = videoEndedCount;
-
     const nextSeg =
       (onAdvanceToSegmentIndex ? onAdvanceToSegmentIndex(nextIdx, true) : null) ||
       allSegments[nextIdx];
     if (!nextSeg) return;
 
-    const snap = createSnapshot([nextSeg], 'listen_repeat');
-    pendingSnapshotRef.current = snap;
-    setTakeSnapshot(snap);
-
-    if (playerHandleRef.current) {
-      autoPauseAtStartRef.current = autoPauseTriggerCount;
-      onClearLoopSegment();
-      onSetAutoPauseAtSec(nextSeg.endTime);
-      if (playerHandleRef.current.playRange) {
-        playerHandleRef.current.playRange(nextSeg.startTime, nextSeg.endTime);
-      } else {
-        playerHandleRef.current.seekTo(nextSeg.startTime, true);
-        playerHandleRef.current.play();
-      }
-      updateSessionState('listening');
-    } else {
-      await startMicrophoneCapture(snap);
-    }
+    await startListenRepeatForSegments([nextSeg]);
   };
 
   const handleRecordImmediately = async () => {
@@ -1467,8 +1563,9 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
           ? previewResult.durationSec
           : Math.max(1, recordingSecRef.current);
 
+      const upload = pickUploadAudio(recordedWavBlob, recordedRawBlobRef.current);
       const form = new FormData();
-      form.append('audio', recordedWavBlob, 'take.wav');
+      form.append('audio', upload.blob, upload.filename);
       form.append('target_text', takeSnapshot.targetText);
       form.append('language', takeSnapshot.language);
       form.append('mode', takeSnapshot.mode);
@@ -1480,6 +1577,9 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
       form.append('end_sec', String(takeSnapshot.endSec));
       form.append('audio_start_sec', String(takeSnapshot.startSec));
       form.append('audio_end_sec', String(takeSnapshot.endSec));
+      if (recordedAcousticsRef.current) {
+        form.append('client_acoustics_json', JSON.stringify(recordedAcousticsRef.current));
+      }
       if (previewResult?.recognizedText) {
         form.append('recognized_text', previewResult.recognizedText);
       }
@@ -1495,18 +1595,36 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         body: form,
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get('content-type') || '';
+      let data: any = null;
+      if (contentType.includes('application/json')) {
+        data = await res.json();
+      } else {
+        const rawText = await res.text().catch(() => '');
+        throw new Error(
+          res.status === 413
+            ? 'Recording upload exceeded the server payload limit. Try a shorter recording or ensure browser Opus compression is enabled.'
+            : `Shadowing analysis returned an unexpected response (HTTP ${res.status})${
+                rawText ? `: ${rawText.slice(0, 120)}` : ''
+              }`
+        );
+      }
+
       if (!res.ok) {
         throw new Error(
           typeof data?.detail === 'string'
             ? data.detail
-            : data?.error || 'Shadowing analysis failed.'
+            : data?.error || `Shadowing analysis failed (HTTP ${res.status}).`
         );
       }
 
-      const { dataUrl } = await blobToBase64(recordedWavBlob).catch(() => ({
-        dataUrl: recordedAudioUrl || '',
-      }));
+      let inlineAudioUrl: string | undefined = recordedAudioUrl || undefined;
+      if (recordedWavBlob.size <= INLINE_DATA_URL_MAX_BYTES) {
+        const { dataUrl } = await blobToBase64(recordedWavBlob).catch(() => ({
+          dataUrl: recordedAudioUrl || '',
+        }));
+        inlineAudioUrl = dataUrl || recordedAudioUrl || undefined;
+      }
 
       const report = normalizeReportFromAnalyzeApi(
         data,
@@ -1515,7 +1633,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         videoTitle,
         channel,
         trueDurationSec,
-        dataUrl || recordedAudioUrl || undefined
+        inlineAudioUrl
       );
 
       const snapKey = takeSnapshot.segmentIds.join(',');
@@ -1541,6 +1659,8 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     setFinalizeError(null);
     setPreviewResult(null);
     setRecordedWavBlob(null);
+    recordedRawBlobRef.current = null;
+    recordedAcousticsRef.current = null;
     revokeActiveAudioUrl();
     setRecordedAudioUrl(null);
     setTakeSnapshot(null);
@@ -1556,6 +1676,11 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
     }
     if (triggerRecordAgainRef) {
       triggerRecordAgainRef.current = handleRecordAgain;
+    }
+    if (triggerStartListenRepeatRef) {
+      triggerStartListenRepeatRef.current = (segments: TranscriptSegment[]) => {
+        void startListenRepeatForSegments(segments);
+      };
     }
   });
 
@@ -1692,12 +1817,16 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
           <span>
             {mode === 'listen_repeat'
               ? effectiveSegments.length > 1
-                ? `Selected Sentences Target (${effectiveSegments.length} sentences)`
+                ? listenRanges.length > 1
+                  ? `Selected Sentences (${effectiveSegments.length} across ${listenRanges.length} blocks)`
+                  : `Selected Sentences Target (${effectiveSegments.length} sentences)`
                 : 'Active Sentence Target'
               : `Continuous Scope (${effectiveSegments.length} Segments)`}
           </span>
           <span className="font-mono-tabular">
-            {targetDurationSec.toFixed(1)}s
+            {mode === 'listen_repeat'
+              ? `${formatTimestamp(startSec)} – ${formatTimestamp(endSec)} · ${targetDurationSec.toFixed(1)}s`
+              : `${targetDurationSec.toFixed(1)}s`}
           </span>
         </div>
         <div className="text-sm sm:text-base font-medium text-slate-900 leading-relaxed max-h-28 overflow-y-auto break-words">
@@ -1805,7 +1934,15 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
           {sessionState === 'listening' && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-xs text-slate-600">
-                Pauses at {formatTimestamp(pendingSnapshotRef.current?.endSec ?? takeSnapshot?.endSec ?? endSec)}
+                {listenRanges.length > 1
+                  ? `Playing ${listenRanges.length} selected blocks · auto-records at ${formatTimestamp(
+                      pendingSnapshotRef.current?.endSec ?? takeSnapshot?.endSec ?? endSec
+                    )}`
+                  : `Playing ${formatTimestamp(
+                      pendingSnapshotRef.current?.startSec ?? takeSnapshot?.startSec ?? startSec
+                    )} – ${formatTimestamp(
+                      pendingSnapshotRef.current?.endSec ?? takeSnapshot?.endSec ?? endSec
+                    )} · auto-records at pause`}
               </span>
               <button
                 type="button"
