@@ -536,6 +536,11 @@ export default function App() {
           throw new Error('The transcript stream ended before completion. Try again.');
         }
       } else {
+        if (!contentType.includes('application/json')) {
+          throw new Error(
+            'The server returned an unexpected response while starting up. Please refresh and try again.'
+          );
+        }
         const data = await response.json();
         if (!data.video) {
           throw new Error(data.error || 'Could not generate video transcript.');
@@ -1036,8 +1041,8 @@ export default function App() {
               </div>
               <p className="text-xs text-[#b8c1d4] leading-relaxed">
                 For security, API keys are loaded strictly server-side from{' '}
-                <code>GEMINI_API_KEY</code> (or <code>GOOGLE_API_KEY</code>) in your{' '}
-                <code>.env</code> file or environment secrets and are never entered in or exposed to the browser.
+                <code>GEMINI_API_KEY</code> (or <code>GOOGLE_API_KEY</code>) via Google AI Studio{' '}
+                <strong>Settings &gt; Secrets</strong> or your local <code>.env</code> file, and are never entered in or exposed to the browser.
               </p>
             </div>
 
@@ -1054,13 +1059,13 @@ export default function App() {
               <div>
                 Live Voice Recognition:{' '}
                 <strong className="text-[#eef1fa]">
-                  {systemStatus?.models?.liveAsr || 'gemini-4-live'}
+                  {systemStatus?.models?.liveAsr || 'gemini-3.5-transcribe-live'}
                 </strong>
               </div>
               <div>
                 Dictionary &amp; Furigana:{' '}
                 <strong className="text-[#eef1fa]">
-                  {systemStatus?.models?.dictionary || 'gemini-3.5-flash-lite'}
+                  {systemStatus?.models?.dictionary || 'gemini-3.1-flash-lite'}
                 </strong>
               </div>
             </div>
@@ -1166,7 +1171,7 @@ export default function App() {
                 </div>
                 {geminiConfigured === false && (
                   <p role="status" className="echo-error">
-                    Server GEMINI_API_KEY is not configured. Add it to .env and restart EchoLearning before importing new videos.
+                    Server GEMINI_API_KEY is not configured. Add GEMINI_API_KEY under Google AI Studio Settings &gt; Secrets (or .env locally) before importing new videos.
                   </p>
                 )}
 

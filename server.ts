@@ -1,0 +1,824 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import type { Request, Response } from 'express';
+import multer from 'multer';
+import {
+  GEMINI_FLASH_LITE_MODEL,
+  GEMINI_HYDROGEN_MODEL,
+  GEMINI_LIVE_MODEL,
+  GEMINI_TRANSCRIBE_MODEL,
+  GEMINI_TTS_MODEL,
+  PROJECT_ROOT,
+  SERVER_PORT,
+  isGeminiConfigured,
+} from './server/config.ts';
+import {
+  SAFE_ID_REGEX,
+  clearHistoryReports,
+  clearVocabItems,
+  deleteHistoryReport,
+  deleteMaterial,
+  deleteVocabItem,
+  getCachedDictionary,
+  getCachedTts,
+  getCounts,
+  getMaterial,
+  getRecordingPath,
+  getSettings,
+  importLocalStorage,
+  initDb,
+  listHistoryReports,
+  listMaterials,
+  listVocabItems,
+  saveAudioRecordingBytes,
+  saveHistoryReport,
+  saveMaterial,
+  saveVocabItem,
+  setCachedDictionary,
+  setCachedTts,
+  updateMaterialSegment,
+  updateSettings,
+} from './server/db.ts';
+import {
+  analyzeWavAcoustics,
+  evaluateAcousticsAndAlignment,
+  mergeAudioCoachingIntoReport,
+} from './server/acoustics.ts';
+import type { WavAcoustics } from './server/acoustics.ts';
+import {
+  GeminiApiError,
+  GeminiConfigError,
+  extractYouTubeId,
+  fetchYouTubeOembed,
+  generateNativeAudioCoaching,
+  generateYouTubeShadowingMaterial,
+  lookupDictionaryWithGemini,
+  synthesizePronunciationWav,
+  tokenizeSentence,
+  transcribeAudioWithGemini,
+} from './server/gemini.ts';
+import { attachLiveAsrWebSocket } from './server/liveAsr.ts';
+
+// Initialize SQLite WAL database on startup
+initDb();
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '20mb' }));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25 MiB audio upload cap
+    files: 1,
+  },
+});
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function buildSystemStatus(req?: Request) {
+  const settings = getSettings();
+  const proto = req?.headers['x-forwarded-proto'] || 'http';
+  const host = req?.headers.host || `127.0.0.1:${SERVER_PORT}`;
+  return {
+    geminiConfigured: isGeminiConfigured(),
+    models: {
+      youtube: GEMINI_HYDROGEN_MODEL,
+      liveAsr: GEMINI_LIVE_MODEL,
+      coaching: GEMINI_HYDROGEN_MODEL,
+      dictionary: GEMINI_FLASH_LITE_MODEL,
+      transcribe: GEMINI_TRANSCRIBE_MODEL,
+      tts: GEMINI_TTS_MODEL,
+    },
+    youtubeThinkingLevel: settings.youtube_thinking_level,
+    sqliteReady: true,
+    tailscale: {
+      installed: false,
+      running: false,
+      ip: '',
+      hostname: '',
+      enabled: settings.tailscale_enabled,
+    },
+    mcp: {
+      stdioCommand: './scripts/start_mcp.sh',
+      httpEndpoint: `${proto}://${host}/mcp`,
+      httpEnabled: settings.mcp_http_enabled,
+      stdioEnabled: settings.mcp_stdio_enabled,
+    },
+    counts: getCounts(),
+  };
+}
+
+function sendErrorResponse(res: Response, err: unknown, fallbackMessage: string): void {
+  if (err instanceof GeminiApiError) {
+    const code =
+      err.statusCode === 502 || err.statusCode === 503 || err.statusCode === 504
+        ? 500
+        : err.statusCode;
+    res.status(code).json({ error: err.message, detail: err.message });
+    return;
+  }
+  const message = err instanceof Error ? err.message : fallbackMessage;
+  res.status(500).json({ error: message, detail: message });
+}
+
+// ---------------------------------------------------------------------------
+// Health & System Status
+// ---------------------------------------------------------------------------
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    runtime: 'nodejs',
+    geminiConfigured: isGeminiConfigured(),
+    sqliteReady: true,
+    models: {
+      youtube: GEMINI_HYDROGEN_MODEL,
+      liveAsr: GEMINI_LIVE_MODEL,
+      coaching: GEMINI_HYDROGEN_MODEL,
+      dictionary: GEMINI_FLASH_LITE_MODEL,
+      transcribe: GEMINI_TRANSCRIBE_MODEL,
+      tts: GEMINI_TTS_MODEL,
+    },
+  });
+});
+
+app.get('/api/system/status', (req, res) => {
+  res.json(buildSystemStatus(req));
+});
+
+app.get('/api/system/settings', (_req, res) => {
+  res.json(getSettings());
+});
+
+app.post('/api/system/settings', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  updateSettings(body);
+  res.json(buildSystemStatus(req));
+});
+
+// ---------------------------------------------------------------------------
+// Transcript Fetch (YouTube -> gemini-4-hydrogen, SQLite Cache-First)
+// ---------------------------------------------------------------------------
+
+app.post('/api/transcript/fetch', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const urlOrId = String(body.urlOrId || '').trim();
+  const preferredLanguage: 'en' | 'ja' = body.preferredLanguage === 'en' ? 'en' : 'ja';
+  const settings = getSettings();
+  const thinkingLevel: 'medium' | 'high' =
+    body.thinkingLevel === 'high'
+      ? 'high'
+      : body.thinkingLevel === 'medium'
+      ? 'medium'
+      : settings.youtube_thinking_level;
+  const wantStream = body.stream === true;
+
+  const videoId = extractYouTubeId(urlOrId);
+  if (!videoId) {
+    res.status(400).json({
+      error: 'Please enter a valid public YouTube URL or 11-character video ID.',
+      detail: 'Please enter a valid public YouTube URL or 11-character video ID.',
+    });
+    return;
+  }
+
+  // 1. Check SQLite cache first so videos are never processed twice
+  const cached = getMaterial(videoId);
+  const cachedSegments = cached && Array.isArray(cached.segments) ? cached.segments : [];
+  if (cached && cachedSegments.length > 0) {
+    if (wantStream) {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.write(
+        `${JSON.stringify({
+          type: 'meta',
+          videoId: cached.videoId,
+          title: cached.title,
+          channel: cached.channel,
+          durationSec: cached.durationSec,
+          language: cached.language,
+        })}\n`
+      );
+      res.write(
+        `${JSON.stringify({
+          type: 'progress',
+          progress: 95,
+          message: 'Loaded cached shadowing transcript from SQLite.',
+        })}\n`
+      );
+      res.write(`${JSON.stringify({ type: 'complete', video: cached, cached: true })}\n`);
+      res.end();
+      return;
+    }
+    res.json({ video: cached, cached: true });
+    return;
+  }
+
+  if (!isGeminiConfigured()) {
+    const cfgErr = new GeminiConfigError();
+    res.status(cfgErr.statusCode).json({ error: cfgErr.message, detail: cfgErr.message });
+    return;
+  }
+
+  if (wantStream) {
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+
+    const writeEvent = (ev: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(ev)}\n`);
+      }
+    };
+
+    try {
+      writeEvent({
+        type: 'progress',
+        progress: 20,
+        message: 'Fetching YouTube video metadata...',
+      });
+
+      const meta = await fetchYouTubeOembed(videoId);
+      writeEvent({
+        type: 'meta',
+        videoId,
+        title: meta.title,
+        channel: meta.channel,
+        durationSec: 180,
+        language: preferredLanguage,
+      });
+
+      writeEvent({
+        type: 'progress',
+        progress: 45,
+        message: `Transcribing audio directly with ${GEMINI_HYDROGEN_MODEL} (${thinkingLevel} thinking)...`,
+      });
+
+      const generated = await generateYouTubeShadowingMaterial({
+        videoId,
+        preferredLanguage,
+        thinkingLevel,
+        title: meta.title,
+        channel: meta.channel,
+      });
+
+      writeEvent({
+        type: 'progress',
+        progress: 90,
+        message: 'Caching shadowing segments & Furigana in SQLite...',
+      });
+
+      const saved = saveMaterial(generated);
+      writeEvent({ type: 'complete', video: saved, cached: false });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to generate transcript from YouTube video.';
+      writeEvent({ type: 'error', error: msg, message: msg });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+    return;
+  }
+
+  try {
+    const generated = await generateYouTubeShadowingMaterial({
+      videoId,
+      preferredLanguage,
+      thinkingLevel,
+    });
+    const saved = saveMaterial(generated);
+    res.json({ video: saved, cached: false });
+  } catch (err) {
+    sendErrorResponse(res, err, 'Failed to generate transcript from YouTube video.');
+  }
+});
+
+app.post('/api/transcript/retokenize', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const text = String(body.text || '').trim();
+  const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+  const videoId = typeof body.videoId === 'string' ? body.videoId.trim() : '';
+  const segmentId = typeof body.segmentId === 'string' ? body.segmentId.trim() : '';
+
+  if (!text) {
+    res.status(400).json({ error: 'text is required.', detail: 'text is required.' });
+    return;
+  }
+  if (text.length > 2000) {
+    res.status(400).json({ error: 'text exceeds maximum length.', detail: 'text exceeds maximum length.' });
+    return;
+  }
+
+  try {
+    const tokens = await tokenizeSentence(text, language);
+    if (videoId && segmentId) {
+      updateMaterialSegment(videoId, segmentId, text, tokens);
+    }
+    res.json({ tokens });
+  } catch (err) {
+    sendErrorResponse(res, err, 'Could not retokenize text.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Contextual Dictionary Lookup (SQLite Cache-First -> gemini-3.1-flash-lite)
+// ---------------------------------------------------------------------------
+
+app.post('/api/dictionary/lookup', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const word = String(body.word || '').trim();
+  const sentence = String(body.sentence || '').trim().slice(0, 1500);
+  const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+
+  if (!word || word.length > 120) {
+    res.status(400).json({
+      error: 'A valid word (1–120 characters) is required.',
+      detail: 'A valid word (1–120 characters) is required.',
+    });
+    return;
+  }
+
+  const normalizedWord = word.normalize('NFC').toLowerCase();
+  const sentenceHash = sha256Hex(sentence.normalize('NFC')).slice(0, 16);
+  const cacheKey = sha256Hex(`${language}:${normalizedWord}:${sentenceHash}`);
+
+  // Always check SQLite cache BEFORE hitting Gemini API
+  const cached = getCachedDictionary(cacheKey);
+  if (cached) {
+    res.json({ ...cached, cached: true });
+    return;
+  }
+
+  try {
+    const result = await lookupDictionaryWithGemini({ word, sentence, language });
+    setCachedDictionary(cacheKey, language, word, sentenceHash, result);
+    res.json(result);
+  } catch (err) {
+    sendErrorResponse(res, err, 'Dictionary lookup failed.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Pronunciation TTS (SQLite Cache-First -> gemini-3.8-flash-lite-tts)
+// ---------------------------------------------------------------------------
+
+app.post('/api/tts/pronounce', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const text = String(body.text || '').trim();
+  const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+
+  if (!text || text.length > 400) {
+    res.status(400).json({
+      error: 'Text to pronounce must be between 1 and 400 characters.',
+      detail: 'Text to pronounce must be between 1 and 400 characters.',
+    });
+    return;
+  }
+
+  const cacheKey = sha256Hex(`tts:${language}:${text.normalize('NFC')}`);
+  const cached = getCachedTts(cacheKey);
+  if (cached) {
+    res.json({
+      audioBase64: cached.audioBase64,
+      mimeType: cached.mimeType,
+      cached: true,
+    });
+    return;
+  }
+
+  try {
+    const generated = await synthesizePronunciationWav(text, language);
+    setCachedTts(cacheKey, language, text, generated.audioBase64, generated.mimeType);
+    res.json({
+      audioBase64: generated.audioBase64,
+      mimeType: generated.mimeType,
+      cached: false,
+    });
+  } catch (err) {
+    sendErrorResponse(res, err, 'Could not synthesize pronunciation audio.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Shadowing ASR Fallback & Deterministic + Gemini Coaching Assessment
+// ---------------------------------------------------------------------------
+
+app.post('/api/shadowing/transcribe', upload.single('audio'), async (req, res) => {
+  const wavBuffer = req.file?.buffer;
+  const language: 'en' | 'ja' = req.body?.language === 'ja' ? 'ja' : 'en';
+
+  if (!wavBuffer || wavBuffer.length === 0) {
+    res.status(400).json({ error: 'Audio file is required.', detail: 'Audio file is required.' });
+    return;
+  }
+
+  const acoustics = analyzeWavAcoustics(wavBuffer);
+  let recognizedText = '';
+  let asrError: string | undefined;
+
+  if (acoustics.isValidWav && !acoustics.isSilent) {
+    try {
+      recognizedText = await transcribeAudioWithGemini(wavBuffer, language);
+    } catch (err) {
+      asrError = err instanceof Error ? err.message : 'Gemini transcription failed.';
+    }
+  }
+
+  res.json({
+    recognizedText,
+    isSilent: recognizedText.length > 0 ? false : acoustics.isSilent,
+    durationSec: acoustics.durationSec,
+    rmsDb: acoustics.rmsDb,
+    pauseCount: acoustics.pauseCount,
+    silenceRatio: acoustics.silenceRatio,
+    pitchContour: acoustics.pitchContour,
+    f0StdSt: acoustics.f0StdSt,
+    asrError,
+    chunkCount: 1,
+  });
+});
+
+async function runShadowingEvaluation(params: {
+  wavBuffer: Buffer | null;
+  targetText: string;
+  recognizedText: string;
+  language: 'en' | 'ja';
+  mode: 'listen_repeat' | 'simultaneous';
+  durationSec: number;
+  targetDurationSec: number;
+  meanConfidence?: number | null;
+  videoId?: string;
+  videoTitle?: string;
+  segmentIds?: string[];
+}): Promise<Record<string, unknown>> {
+  const { wavBuffer, targetText, language, mode } = params;
+  let recognizedText = (params.recognizedText || '').trim();
+
+  const acoustics: WavAcoustics =
+    wavBuffer && wavBuffer.length > 0
+      ? analyzeWavAcoustics(wavBuffer)
+      : {
+          isValidWav: true,
+          isSilent: false,
+          durationSec: params.durationSec || params.targetDurationSec || 2,
+          rmsDb: -24,
+          energyDb: -24,
+          energyDynamicRangeDb: 12,
+          pauseCount: 0,
+          silenceRatio: 0.15,
+          voicedFrames: 25,
+          f0StdHz: 18,
+          f0StdSt: 1.8,
+          f0MedianHz: 165,
+          pitchContour: [],
+          peakClipRatio: 0,
+          isClipped: false,
+        };
+
+  // If no live transcript was captured and we have voiced WAV audio, transcribe with Gemini
+  if (!recognizedText && wavBuffer && wavBuffer.length > 44 && isGeminiConfigured()) {
+    if (acoustics.isValidWav && !acoustics.isSilent) {
+      try {
+        recognizedText = await transcribeAudioWithGemini(wavBuffer, language);
+      } catch {
+        // Proceed cleanly to deterministic scorer
+      }
+    }
+  }
+
+  let report = evaluateAcousticsAndAlignment({
+    targetText,
+    recognizedText,
+    language,
+    durationSec: params.durationSec || acoustics.durationSec,
+    targetDurationSec: params.targetDurationSec || acoustics.durationSec || 2,
+    acoustics,
+    mode,
+    simulatedTake: !wavBuffer || wavBuffer.length === 0,
+  });
+
+  // Native audio pronunciation coaching via gemini-4-hydrogen (NEVER alters numeric scores)
+  if (
+    report.hardGateTriggered === false &&
+    wavBuffer &&
+    wavBuffer.length > 44 &&
+    isGeminiConfigured()
+  ) {
+    try {
+      const coaching = await generateNativeAudioCoaching({
+        detReport: report,
+        wavBuffer,
+        language,
+        mode,
+      });
+      report = mergeAudioCoachingIntoReport(report, coaching, GEMINI_HYDROGEN_MODEL);
+    } catch (err) {
+      report.coachingError =
+        err instanceof Error ? err.message : 'Native audio coaching unavailable for this take.';
+    }
+  }
+
+  // Persist audio bytes so playback works in PerformanceReport & History
+  if (wavBuffer && wavBuffer.length > 44) {
+    const recordingId = saveAudioRecordingBytes(wavBuffer);
+    report.recordingId = recordingId;
+    report.audioUrl = `/api/audio/${recordingId}`;
+  }
+
+  if (params.videoId) report.videoId = params.videoId;
+  if (params.videoTitle) report.videoTitle = params.videoTitle;
+  if (params.segmentIds) report.segmentIds = params.segmentIds;
+  report.analysisMethod =
+    typeof report.coachingSource === 'string' && report.coachingSource.startsWith('gemini_native_audio')
+      ? 'deterministic_acoustics_gemini_coaching'
+      : 'deterministic_acoustics_only';
+
+  return report;
+}
+
+app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const targetText = String(body.target_text || body.targetText || '').trim();
+    if (!targetText) {
+      res.status(400).json({ error: 'target_text is required.', detail: 'target_text is required.' });
+      return;
+    }
+
+    const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+    const mode: 'listen_repeat' | 'simultaneous' =
+      body.mode === 'simultaneous' ? 'simultaneous' : 'listen_repeat';
+    const recognizedText = String(body.recognized_text || body.recognizedText || '').trim();
+    const durationSec = Number(body.duration_sec ?? body.durationSec ?? 0) || 0;
+    const targetDurationSec = Number(body.target_duration_sec ?? body.targetDurationSec ?? 0) || 0;
+    const meanConfRaw = body.mean_confidence ?? body.meanConfidence;
+    const meanConfidence =
+      meanConfRaw !== undefined && meanConfRaw !== null && meanConfRaw !== ''
+        ? Number(meanConfRaw)
+        : null;
+
+    let segmentIds: string[] | undefined;
+    if (typeof body.segment_ids === 'string' && body.segment_ids.trim()) {
+      try {
+        const parsed = JSON.parse(body.segment_ids);
+        if (Array.isArray(parsed)) segmentIds = parsed.map(String);
+      } catch {
+        segmentIds = body.segment_ids
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    } else if (Array.isArray(body.segmentIds)) {
+      segmentIds = body.segmentIds.map(String);
+    }
+
+    const report = await runShadowingEvaluation({
+      wavBuffer: req.file?.buffer ?? null,
+      targetText,
+      recognizedText,
+      language,
+      mode,
+      durationSec,
+      targetDurationSec,
+      meanConfidence: Number.isFinite(meanConfidence as number) ? meanConfidence : null,
+      videoId: typeof body.video_id === 'string' ? body.video_id : undefined,
+      videoTitle: typeof body.video_title === 'string' ? body.video_title : undefined,
+      segmentIds,
+    });
+
+    res.json(report);
+  } catch (err) {
+    sendErrorResponse(res, err, 'Shadowing analysis failed.');
+  }
+});
+
+app.post('/api/shadowing/evaluate', async (req, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const targetText = String(body.targetText || body.target_text || '').trim();
+    if (!targetText) {
+      res.status(400).json({ error: 'targetText is required.', detail: 'targetText is required.' });
+      return;
+    }
+
+    const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+    const mode: 'listen_repeat' | 'simultaneous' =
+      body.mode === 'simultaneous' ? 'simultaneous' : 'listen_repeat';
+    const recognizedText = String(
+      body.webSpeechTranscript || body.recognizedText || body.recognized_text || ''
+    ).trim();
+    const durationSec = Number(body.durationSec || 0) || 0;
+    const targetDurationSec = Number(body.targetDurationSec || 0) || 0;
+
+    let wavBuffer: Buffer | null = null;
+    if (typeof body.audioBase64 === 'string' && body.audioBase64.trim()) {
+      const stripped = body.audioBase64.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '');
+      wavBuffer = Buffer.from(stripped, 'base64');
+    }
+
+    const report = await runShadowingEvaluation({
+      wavBuffer,
+      targetText,
+      recognizedText,
+      language,
+      mode,
+      durationSec,
+      targetDurationSec,
+    });
+
+    res.json(report);
+  } catch (err) {
+    sendErrorResponse(res, err, 'Shadowing evaluation failed.');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Persistent SQLite Storage Routes (Materials, Vocabulary, History, Audio)
+// ---------------------------------------------------------------------------
+
+app.get('/api/materials', (_req, res) => {
+  res.json({ materials: listMaterials() });
+});
+
+app.get('/api/materials/:videoId', (req, res) => {
+  const material = getMaterial(req.params.videoId);
+  if (!material) {
+    res.status(404).json({ error: 'Material not found.' });
+    return;
+  }
+  res.json({ material });
+});
+
+app.post('/api/materials', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const saved = saveMaterial(body);
+    res.json({ material: saved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid material payload.' });
+  }
+});
+
+app.put('/api/materials/:videoId/segments/:segmentId', async (req, res) => {
+  const { videoId, segmentId } = req.params;
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const text = String(body.text || '').trim();
+  if (!text) {
+    res.status(400).json({ error: 'text is required.' });
+    return;
+  }
+
+  const existingMaterial = getMaterial(videoId);
+  const lang: 'en' | 'ja' = existingMaterial?.language === 'ja' ? 'ja' : 'en';
+  const tokens = Array.isArray(body.tokens) ? body.tokens : await tokenizeSentence(text, lang);
+  const updated = updateMaterialSegment(videoId, segmentId, text, tokens);
+  if (!updated) {
+    res.status(404).json({ error: 'Segment not found.' });
+    return;
+  }
+  res.json({ segment: updated });
+});
+
+app.delete('/api/materials/:videoId', (req, res) => {
+  const deleted = deleteMaterial(req.params.videoId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Material not found.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.get('/api/vocabulary', (req, res) => {
+  const lang = typeof req.query.language === 'string' ? req.query.language : undefined;
+  res.json({ items: listVocabItems(lang) });
+});
+
+app.post('/api/vocabulary', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const saved = saveVocabItem(body);
+    res.json({ item: saved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid vocabulary payload.' });
+  }
+});
+
+app.delete('/api/vocabulary/:id', (req, res) => {
+  const deleted = deleteVocabItem(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Vocabulary item not found.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.delete('/api/vocabulary', (_req, res) => {
+  res.json({ deletedCount: clearVocabItems() });
+});
+
+app.get('/api/history', (_req, res) => {
+  res.json({ items: listHistoryReports() });
+});
+
+app.post('/api/history', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const saved = saveHistoryReport(body);
+    res.json({ item: saved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid history payload.' });
+  }
+});
+
+app.delete('/api/history/:id', (req, res) => {
+  const deleted = deleteHistoryReport(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'History report not found.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+app.delete('/api/history', (_req, res) => {
+  res.json({ deletedCount: clearHistoryReports() });
+});
+
+app.get('/api/audio/:recordingId', (req, res) => {
+  const { recordingId } = req.params;
+  if (!SAFE_ID_REGEX.test(recordingId)) {
+    res.status(400).json({ error: 'Invalid recording ID.' });
+    return;
+  }
+  const filePath = getRecordingPath(recordingId);
+  if (!filePath) {
+    res.status(404).json({ error: 'Recording not found.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(filePath);
+});
+
+app.post('/api/v1/localStorage-import', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const result = importLocalStorage(body);
+  res.json(result);
+});
+
+// JSON 404 fallback for unknown /api routes (prevents returning HTML to API callers)
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// ---------------------------------------------------------------------------
+// Frontend Serving (Vite Middleware in Dev, Static dist/ in Production)
+// ---------------------------------------------------------------------------
+
+async function startServer() {
+  const httpServer = http.createServer(app);
+  attachLiveAsrWebSocket(httpServer);
+
+  const distDir = path.join(PROJECT_ROOT, 'dist');
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV !== 'development' && fs.existsSync(distDir));
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(SERVER_PORT, '0.0.0.0', () => {
+    console.log(
+      `[EchoLearning] Full-stack server running on http://0.0.0.0:${SERVER_PORT} (mode=${
+        isProduction ? 'production' : 'development'
+      }, geminiConfigured=${isGeminiConfigured()})`
+    );
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[EchoLearning] Fatal startup error:', err);
+  process.exit(1);
+});

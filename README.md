@@ -12,88 +12,57 @@
 
 ## Architecture & Gemini Model Routing
 
-EchoLearning pairs **Google AI Studio's free-tier Gemini models** (via the official `google-genai` Python SDK and Google ADK 2.x) with **local deterministic DSP acoustics** and **SQLite WAL** storage so your lessons, vocabulary, practice history, and recordings stay durable and fast with zero local GPU/GGUF overhead.
+EchoLearning runs as a unified **Node.js 22 + TypeScript Express & WebSocket full-stack application (`server.ts`)** powered by the official **`@google/genai`** SDK, **Node built-in `node:sqlite` (WAL mode)**, and a deterministic **4-pillar acoustic scoring engine**—ready to run and share directly in **Google AI Studio Build** and **Cloud Run** with zero local GPU or Python dependencies.
 
 | Feature | Model / Engine | Key Settings & Caching |
 | :--- | :--- | :--- |
-| **YouTube → Shadowing Material** | `gemini-4-hydrogen` | Direct YouTube URL `FileData` audio transcription, `media_resolution="low"`, `thinking_level="medium"` (configurable to `"high"` for dense Japanese), `temperature=0.2`, structured JSON schema. Cached in SQLite so each video is processed once. |
-| **Real-Time Shadowing ASR** | `gemini-4-live` | WebSocket (`/api/shadowing/live`) streaming 16 kHz Int16 PCM frames, `input_audio_transcription`, `response_modalities=["TEXT"]` silent-listener prompt, tuned 500–800 ms VAD silence window, auto-reconnect. |
-| **4-Pillar Acoustic Scoring** | Local Deterministic DSP | 100% deterministic local scoring (Content Accuracy, Pronunciation Clarity, Fluency & Pacing, Prosody & Semitone Intonation) + hard validation gates for silent/short/corrupt takes. |
-| **Native Audio Coaching** | `gemini-4-hydrogen` | Receives actual recorded 16 kHz WAV audio + verified 4-pillar telemetry (`thinking_level="high"`, `temperature=0.3`, structured `AudioCoachingFeedback`). Never modifies deterministic scores; bypassed on hard gates. |
-| **Contextual Dictionary & Furigana** | `gemini-3.5-flash-lite` + Fugashi/UniDic | Fast ADK 2.x `DictionaryAgent` backed by persistent SQLite `dictionary_cache` checked before any API call. |
-
-```mermaid
-flowchart TD
-    subgraph S1 ["1. Content Ingestion (SQLite Cache-First)"]
-        YT["Public YouTube URL"] --> CACHE{"Cached in SQLite?"}
-        CACHE -- Yes --> DB[("SQLite WAL\n(data/echolearning.sqlite3)")]
-        CACHE -- No --> HYD["gemini-4-hydrogen\n(FileData + media_resolution=low)"]
-        HYD --> TOK["Fugashi / UniDic\n(Japanese Furigana & Tokens)"]
-        TOK --> DB
-    end
-
-    subgraph S2 ["2. Practice Studio"]
-        DB --> STUDIO["Listen-and-Repeat / Simultaneous Studio"]
-        STUDIO --> DICT["gemini-3.5-flash-lite\n(SQLite dictionary_cache)"]
-        STUDIO --> MIC["16 kHz PCM Microphone Stream"]
-    end
-
-    subgraph S3 ["3. Hybrid Assessment"]
-        MIC --> LIVE["gemini-4-live WebSocket\n(/api/shadowing/live)"]
-        LIVE --> DSP["Deterministic 4-Pillar\nAcoustic Scorer + Hard Gates"]
-        DSP --> COACH["gemini-4-hydrogen\n(Native Audio Coaching)"]
-        COACH --> DB
-    end
-```
+| **YouTube → Shadowing Material** | `gemini-4-hydrogen` | Direct YouTube URL `fileData` audio transcription, `MEDIA_RESOLUTION_LOW`, configurable `thinkingLevel` (`MEDIUM` / `HIGH`), structured JSON schema. Cached in SQLite so each video is processed once. |
+| **Real-Time Shadowing ASR** | `gemini-3.5-transcribe-live` | WebSocket (`/api/shadowing/live`) streaming 16 kHz Int16 PCM frames over `v1beta` Live API with real-time `inputAudioTranscription`. |
+| **Post-Recording ASR Fallback** | `gemini-3.5-transcribe` | Used automatically if the Live WebSocket disconnects or returns empty text on voiced audio. |
+| **4-Pillar Acoustic Scoring** | Local Deterministic DSP (`server/acoustics.ts`) | 100% deterministic local scoring (Content Accuracy, Pronunciation Clarity, Fluency & Pacing, Prosody & Semitone Intonation) + hard validation gates for silent/short/corrupt takes. |
+| **Native Audio Coaching** | `gemini-4-hydrogen` | Receives recorded 16 kHz WAV audio + verified 4-pillar telemetry (`thinkingLevel: HIGH`, structured `AudioCoachingFeedback`). Never modifies deterministic scores; bypassed on hard gates. |
+| **Contextual Dictionary & Furigana** | `gemini-3.1-flash-lite` | Fast contextual bilingual dictionary and Japanese Furigana tokenization backed by persistent SQLite `dictionary_cache` checked before any API call. |
+| **Pronunciation Audio (TTS)** | `gemini-3.8-flash-lite-tts` | Native reference pronunciation audio (`v1beta`, 24 kHz WAV) cached in SQLite `tts_cache`. |
 
 ---
 
 ## Quick Start
 
-### 1. Prerequisites
-- **Python 3.11+**
-- **Node.js 20+** and **npm**
-- **ffmpeg** (for non-WAV audio fallback conversion and pronunciation WAV encoding)
-- A free **Google AI Studio API key** from [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+### Option A: Run & Share on Google AI Studio Build
+1. Open the app in **Google AI Studio Build**.
+2. Add your API key under **Settings → Secrets** as `GEMINI_API_KEY`.
+3. Click **Share** or **Deploy**—when another user opens your shared app, they provide their own `GEMINI_API_KEY` in their AI Studio environment.
 
-### 2. Setup Environment & Dependencies
+### Option B: Local Development (Node.js 22+)
 ```bash
-git clone https://github.com/NinjaRoboticsEducation/EchoLearning.git
-cd EchoLearning
-
-# Create .env from template and add your free Google AI Studio key
+npm install
 cp .env.example .env
-# Edit .env and set:
-#   GEMINI_API_KEY=your_google_ai_studio_api_key
+# Edit .env and set GEMINI_API_KEY=your_google_ai_studio_api_key
 
-# Install Python venv + Node dependencies and build frontend
-./setup.sh
+npm run dev
 ```
-
-### 3. Start EchoLearning
+Open **`http://localhost:3000`** in your browser.
+For production build and startup:
 ```bash
-./scripts/start_all.sh
+npm run build
+npm start
 ```
-
-Open **`http://localhost:5173`** in your browser.
-- FastAPI backend & WebSocket Live ASR run on port **`3000`** (`API_PORT`).
-- Vite frontend runs on port **`5173`** (`FRONTEND_DEV_PORT`).
-- To stop both services cleanly: `./scripts/stop.sh`.
 
 ---
 
-## Environment Configuration (`.env`)
+## Environment Configuration
 
-All Gemini credentials stay strictly server-side in `.env` (never entered in or exposed to the browser):
+All Gemini credentials stay strictly server-side in **Settings → Secrets** or `.env` (never entered in or exposed to the browser):
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | *(required)* | Google AI Studio API key (`GOOGLE_API_KEY` also accepted). |
-| `API_PORT` | `3000` | FastAPI backend & `/api/shadowing/live` WebSocket port. |
-| `FRONTEND_DEV_PORT` | `5173` | Vite frontend dev server port. |
-| `GEMINI_HYDROGEN_MODEL` | `gemini-4-hydrogen` | Model for YouTube FileData transcription and native audio coaching. |
-| `GEMINI_LIVE_MODEL` | `gemini-4-live` | Model for real-time 16 kHz PCM WebSocket speech recognition. |
-| `GEMINI_FLASH_LITE_MODEL` | `gemini-3.5-flash-lite` | Model for fast contextual dictionary lookups and difficulty estimation. |
+| `PORT` | `3000` | Unified Express + WebSocket + Frontend server port. |
+| `GEMINI_HYDROGEN_MODEL` | `gemini-4-hydrogen` | Model for YouTube transcription and native audio coaching. |
+| `GEMINI_LIVE_MODEL` | `gemini-3.5-transcribe-live` | Model for real-time 16 kHz PCM WebSocket speech recognition. |
+| `GEMINI_TRANSCRIBE_MODEL` | `gemini-3.5-transcribe` | Post-recording speech transcription fallback. |
+| `GEMINI_FLASH_LITE_MODEL` | `gemini-3.1-flash-lite` | Model for fast contextual dictionary lookups and Japanese Furigana. |
+| `GEMINI_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Model for reference word/sentence pronunciation audio. |
 | `GEMINI_YOUTUBE_THINKING_LEVEL` | `medium` | Default YouTube analysis depth (`medium` or `high` for dense Japanese). |
 
 ### Rate-Limit & Quota Protection
