@@ -13,6 +13,10 @@ import {
 import logoImg from './assets/logo.png';
 import { extractYouTubeId } from './utils/youtube';
 import {
+  applyContinuousSegmentSelection,
+  resolveContinuousSelection,
+} from './utils/segmentSelection';
+import {
   DictionaryLookupResult,
   DiffToken,
   LanguageCode,
@@ -23,6 +27,7 @@ import {
   SystemStatus,
   ThinkingLevel,
   TranscriptSegment,
+  UiLocale,
   VideoMaterial,
   WordToken,
 } from './types';
@@ -147,7 +152,7 @@ export default function App() {
   const backupGeneration = useRef(0);
 
   const [activeTab, setTab] = useState<ActiveTab>(tabFromHash);
-  const [locale, setLocale] = useState<string>(() => {
+  const [locale, setLocale] = useState<UiLocale>(() => {
     try {
       return locales.find((value) => value === localStorage.getItem('echo_ui_locale')) ?? 'en';
     } catch {
@@ -209,13 +214,12 @@ export default function App() {
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [activeSegmentIndex, setActiveSegmentIndex] = useState(0);
   const [selectedSegmentIds, setSelectedSegmentIds] = useState<string[]>([]);
+  const selectionAnchorIndexRef = useRef<number>(0);
   const [loopSegment, setLoopSegment] = useState<{
     id: string;
     startTime: number;
     endTime: number;
   } | null>(null);
-  const [autoPauseAtSec, setAutoPauseAtSec] = useState<number | null>(null);
-  const [autoPauseTriggerCount, setAutoPauseTriggerCount] = useState(0);
   const [videoEndedCount, setVideoEndedCount] = useState(0);
 
   // Transcript Reader Preferences
@@ -252,6 +256,8 @@ export default function App() {
   const triggerStartListenRepeatRef = useRef<
     ((segments: TranscriptSegment[]) => void) | null
   >(null);
+  const coachingReqSeqRef = useRef(0);
+  const coachingAbortRef = useRef<AbortController | null>(null);
 
   // Gemini Cloud Status Dialog
   const [showGeminiStatus, setShowGeminiStatus] = useState(false);
@@ -318,11 +324,12 @@ export default function App() {
   }, [currentTime, currentVideo, activeSegmentIndex]);
 
   const handleLoadVideoMaterial = (video: VideoMaterial) => {
+    playerHandleRef.current?.cancelSegmentRange({ pauseVideo: false, silent: true });
     setCurrentVideo(video);
     setCurrentTime(0);
     setActiveSegmentIndex(0);
+    selectionAnchorIndexRef.current = 0;
     setLoopSegment(null);
-    setAutoPauseAtSec(null);
     setSelectedSegmentIds(
       shadowingMode === 'simultaneous'
         ? video.segments.map((s) => s.id)
@@ -367,11 +374,12 @@ export default function App() {
 
   const handleModeChange = (nextMode: ShadowingMode) => {
     setShadowingMode(nextMode);
-    setAutoPauseAtSec(null);
+    playerHandleRef.current?.cancelSegmentRange({ pauseVideo: false, silent: true });
     if (nextMode === 'simultaneous') {
       setLoopSegment(null);
       if (currentVideo && currentVideo.segments.length > 0) {
         setSelectedSegmentIds(currentVideo.segments.map((s) => s.id));
+        selectionAnchorIndexRef.current = 0;
         setActiveSegmentIndex(0);
         setCurrentTime(0);
         playerHandleRef.current?.pause();
@@ -390,6 +398,7 @@ export default function App() {
         playerHandleRef.current?.pause();
         playerHandleRef.current?.seekTo(0, true);
       }
+      selectionAnchorIndexRef.current = targetSeg.index;
       setSelectedSegmentIds([targetSeg.id]);
     }
   };
@@ -643,15 +652,18 @@ export default function App() {
     void persistTranscript(updatedVideo);
     setSelectedSegmentIds((prev) => {
       const remaining = prev.filter((id) => id !== segmentId);
-      return remaining.length > 0 ? remaining : [nextSegments[0].id];
+      const normalized = resolveContinuousSelection(nextSegments, remaining, 0);
+      selectionAnchorIndexRef.current = Math.max(0, normalized.startIndex);
+      return normalized.ids;
     });
   };
 
   const handleSelectSegmentToSeek = (segment: TranscriptSegment) => {
     setActiveSegmentIndex(segment.index);
     setCurrentTime(segment.startTime);
-    setAutoPauseAtSec(null);
+    playerHandleRef.current?.cancelSegmentRange({ pauseVideo: false });
     if (shadowingMode === 'listen_repeat' && selectedSegmentIds.length <= 1) {
+      selectionAnchorIndexRef.current = segment.index;
       setSelectedSegmentIds([segment.id]);
     }
     playerHandleRef.current?.seekTo(segment.startTime, true);
@@ -689,24 +701,30 @@ export default function App() {
     }
   };
 
-  const handleToggleSegmentSelection = (segmentId: string) => {
-    setSelectedSegmentIds((prev) => {
-      if (prev.includes(segmentId)) {
-        return prev.length > 1 ? prev.filter((id) => id !== segmentId) : prev;
-      }
-      const next = [...prev, segmentId];
-      if (!currentVideo) return next;
-      return currentVideo.segments
-        .filter((s) => next.includes(s.id))
-        .map((s) => s.id);
-    });
+  const handleToggleSegmentSelection = (
+    segmentId: string,
+    options?: { shiftKey?: boolean }
+  ) => {
+    if (!currentVideo) return;
+    const result = applyContinuousSegmentSelection(
+      currentVideo.segments,
+      selectedSegmentIds,
+      segmentId,
+      selectionAnchorIndexRef.current,
+      Boolean(options?.shiftKey)
+    );
+    selectionAnchorIndexRef.current = result.anchorIndex;
+    setSelectedSegmentIds(result.ids);
   };
 
   const handleSelectActiveOnly = () => {
     if (!currentVideo) return;
     const currentSeg =
       currentVideo.segments[activeSegmentIndex] || currentVideo.segments[0];
-    setSelectedSegmentIds(currentSeg ? [currentSeg.id] : []);
+    if (currentSeg) {
+      selectionAnchorIndexRef.current = currentSeg.index;
+      setSelectedSegmentIds([currentSeg.id]);
+    }
   };
 
   const handleSelectAllSegments = () => {
@@ -714,8 +732,12 @@ export default function App() {
     if (selectedSegmentIds.length === currentVideo.segments.length) {
       const currentSeg =
         currentVideo.segments[activeSegmentIndex] || currentVideo.segments[0];
-      setSelectedSegmentIds(currentSeg ? [currentSeg.id] : []);
+      if (currentSeg) {
+        selectionAnchorIndexRef.current = currentSeg.index;
+        setSelectedSegmentIds([currentSeg.id]);
+      }
     } else {
+      selectionAnchorIndexRef.current = 0;
       setSelectedSegmentIds(currentVideo.segments.map((s) => s.id));
       if (shadowingMode === 'simultaneous') {
         setActiveSegmentIndex(0);
@@ -728,19 +750,15 @@ export default function App() {
 
   const handleStartShadowingSegment = (segment: TranscriptSegment) => {
     setActiveSegmentIndex(segment.index);
+    selectionAnchorIndexRef.current = segment.index;
     setSelectedSegmentIds([segment.id]);
     setShadowingMode('listen_repeat');
     setLoopSegment(null);
     if (triggerStartListenRepeatRef.current) {
       triggerStartListenRepeatRef.current([segment]);
     } else {
-      setAutoPauseAtSec(segment.endTime);
-      if (playerHandleRef.current?.playRange) {
-        playerHandleRef.current.playRange(segment.startTime, segment.endTime);
-      } else {
-        playerHandleRef.current?.seekTo(segment.startTime, true);
-        playerHandleRef.current?.play();
-      }
+      playerHandleRef.current?.seekTo(segment.startTime, true);
+      playerHandleRef.current?.play();
     }
   };
 
@@ -768,7 +786,7 @@ export default function App() {
     setDictAnchorRect(anchorRect);
     setDictError(null);
 
-    const cacheKey = `${currentVideo.language}:${cleanWord}:${sentence.trim()}`;
+    const cacheKey = `${locale}:${currentVideo.language}:${cleanWord}:${sentence.trim()}`;
     const cached = getCachedDictionaryLookup(cacheKey);
     if (cached) {
       setIsLoadingDict(false);
@@ -787,6 +805,7 @@ export default function App() {
           word: cleanWord,
           sentence,
           language: currentVideo.language,
+          uiLocale: locale,
         }),
         signal: controller.signal,
       });
@@ -795,9 +814,9 @@ export default function App() {
       if (!response.ok) {
         throw new Error(data.detail || data.error || 'Could not look up word.');
       }
-      setDictionaryResult(data);
+      setDictionaryResult({ ...data, uiLocale: data.uiLocale || locale });
       if (!isDegradedDictionaryEntry(data)) {
-        setCachedDictionaryLookup(cacheKey, data);
+        setCachedDictionaryLookup(cacheKey, { ...data, uiLocale: data.uiLocale || locale });
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || reqId !== dictRequestSeq.current) return;
@@ -808,6 +827,58 @@ export default function App() {
       }
     }
   };
+
+  // Automatically re-fetch an open Live Dictionary entry when the user switches UI language
+  useEffect(() => {
+    if (!selectedWord || !currentVideo || isLoadingDict || !dictionaryResult) return;
+    if ((dictionaryResult.uiLocale || 'en') === locale) return;
+    const reqId = ++dictRequestSeq.current;
+    dictAbortRef.current?.abort();
+    const controller = new AbortController();
+    dictAbortRef.current = controller;
+
+    const cacheKey = `${locale}:${currentVideo.language}:${selectedWord}:${selectedWordSentence.trim()}`;
+    const cached = getCachedDictionaryLookup(cacheKey);
+    if (cached) {
+      setDictionaryResult(cached);
+      return;
+    }
+
+    setIsLoadingDict(true);
+    setDictError(null);
+    void (async () => {
+      try {
+        const response = await fetch('/api/dictionary/lookup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            word: selectedWord,
+            sentence: selectedWordSentence,
+            language: currentVideo.language,
+            uiLocale: locale,
+          }),
+          signal: controller.signal,
+        });
+        const data = (await response.json()) as DictionaryLookupResult & { error?: string; detail?: string };
+        if (reqId !== dictRequestSeq.current) return;
+        if (!response.ok) {
+          throw new Error(data.detail || data.error || 'Could not look up word.');
+        }
+        const localized = { ...data, uiLocale: data.uiLocale || locale };
+        setDictionaryResult(localized);
+        if (!isDegradedDictionaryEntry(localized)) {
+          setCachedDictionaryLookup(cacheKey, localized);
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || reqId !== dictRequestSeq.current) return;
+        setDictError(err?.message || 'Dictionary lookup failed.');
+      } finally {
+        if (reqId === dictRequestSeq.current) {
+          setIsLoadingDict(false);
+        }
+      }
+    })();
+  }, [locale]);
 
   const handleCloseDictionary = () => {
     dictRequestSeq.current += 1;
@@ -837,6 +908,7 @@ export default function App() {
     const seg = currentVideo.segments[clampedIndex];
     setActiveSegmentIndex(clampedIndex);
     if (selectSingle && seg) {
+      selectionAnchorIndexRef.current = clampedIndex;
       setSelectedSegmentIds([seg.id]);
     }
     return seg;
@@ -871,7 +943,158 @@ export default function App() {
     }
   };
 
+  const runBackgroundCoaching = async (baseReport: ShadowingAssessmentReport) => {
+    const reqId = ++coachingReqSeqRef.current;
+    coachingAbortRef.current?.abort();
+    const controller = new AbortController();
+    coachingAbortRef.current = controller;
+
+    setLatestReport((prev) =>
+      prev && prev.id === baseReport.id
+        ? { ...prev, coachingStatus: 'loading', coachingError: undefined }
+        : prev
+    );
+
+    try {
+      // Strip inline audioDataUrl so the Phase 2 JSON body stays tiny & fast
+      const { audioDataUrl: _omitAudio, ...reportPayload } = baseReport;
+      const res = await fetch('/api/shadowing/coach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recordingId: baseReport.recordingId,
+          language: baseReport.language,
+          uiLocale: locale,
+          mode: baseReport.mode,
+          durationSec: baseReport.metrics?.durationSec ?? 0,
+          report: reportPayload,
+        }),
+        signal: controller.signal,
+      });
+
+      if (reqId !== coachingReqSeqRef.current) return;
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        const rawText = await res.text().catch(() => '');
+        const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
+        const pageTitle = titleMatch ? titleMatch[1].trim() : '';
+        const sessionExpiredMsg = [
+          'Preview session expired during AI coaching. Refresh the page or click Retry AI Coaching.',
+          'AIコーチング中にプレビューセッションが期限切れになりました。ページを再読み込みするか、再試行をクリックしてください。',
+          'AI 指導分析期間預覽工作階段已過期，請重新整理頁面或點擊「重試 AI 指導」。',
+          'AI 指导分析期间预览会话已过期，请刷新页面或点击“重试 AI 指导”。',
+        ][localeIndex];
+        const proxyTimeoutMsg = [
+          'AI coaching proxy timed out. Click Retry AI Coaching to try again.',
+          'AIコーチングの通信がタイムアウトしました。「AI指導を再試行」をクリックしてください。',
+          'AI 指導連線逾時，請點擊「重試 AI 指導」再試一次。',
+          'AI 指导连接超时，请点击“重试 AI 指导”再试一次。',
+        ][localeIndex];
+        const friendlyMsg =
+          res.redirected || /cookie check|sign in|auth/i.test(pageTitle)
+            ? sessionExpiredMsg
+            : proxyTimeoutMsg;
+        setLatestReport((prev) =>
+          prev && prev.id === baseReport.id
+            ? { ...prev, coachingStatus: 'failed', coachingError: friendlyMsg }
+            : prev
+        );
+        return;
+      }
+
+      const data = await res.json();
+      if (reqId !== coachingReqSeqRef.current) return;
+
+      if (!res.ok) {
+        const errMsg =
+          typeof data?.detail === 'string'
+            ? data.detail
+            : data?.error || `AI coaching failed (HTTP ${res.status}).`;
+        setLatestReport((prev) =>
+          prev && prev.id === baseReport.id
+            ? { ...prev, coachingStatus: 'failed', coachingError: errMsg }
+            : prev
+        );
+        return;
+      }
+
+      const enrichedReport: ShadowingAssessmentReport = {
+        ...baseReport,
+        uiLocale: data.uiLocale || locale,
+        coachingStatus:
+          data.coachingStatus === 'failed' ? 'failed' : 'complete',
+        coachingTier:
+          data.coachingTier === 'native_audio' || data.coachingTier === 'telemetry'
+            ? data.coachingTier
+            : baseReport.coachingTier,
+        coachingSource:
+          typeof data.coachingSource === 'string'
+            ? data.coachingSource
+            : baseReport.coachingSource,
+        coachingError:
+          typeof data.coachingError === 'string' && data.coachingError.trim()
+            ? data.coachingError
+            : undefined,
+        analysisMethod:
+          typeof data.analysisMethod === 'string'
+            ? data.analysisMethod
+            : baseReport.analysisMethod,
+        audioCoaching: data.audioCoaching || baseReport.audioCoaching,
+        phoneme_issues: Array.isArray(data.phoneme_issues)
+          ? data.phoneme_issues
+          : baseReport.phoneme_issues,
+        rhythm_and_intonation_notes: Array.isArray(data.rhythm_and_intonation_notes)
+          ? data.rhythm_and_intonation_notes
+          : baseReport.rhythm_and_intonation_notes,
+        top_2_actionable_drills: Array.isArray(data.top_2_actionable_drills)
+          ? data.top_2_actionable_drills
+          : baseReport.top_2_actionable_drills,
+        encouragement:
+          typeof data.encouragement === 'string'
+            ? data.encouragement
+            : baseReport.encouragement,
+        pronunciationFeedback: Array.isArray(data.pronunciationFeedback)
+          ? data.pronunciationFeedback
+          : baseReport.pronunciationFeedback,
+        improvementSuggestions: Array.isArray(data.improvementSuggestions)
+          ? data.improvementSuggestions
+          : baseReport.improvementSuggestions,
+        scoreExplanation:
+          typeof data.scoreExplanation === 'string'
+            ? data.scoreExplanation
+            : baseReport.scoreExplanation,
+      };
+
+      setLatestReport((prev) =>
+        prev && prev.id === baseReport.id ? enrichedReport : prev
+      );
+
+      if (!enrichedReport.isDemo) {
+        const updatedHistory = await savePracticeReportApi(enrichedReport);
+        if (reqId === coachingReqSeqRef.current) {
+          setPracticeHistory(updatedHistory);
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || reqId !== coachingReqSeqRef.current) return;
+      setLatestReport((prev) =>
+        prev && prev.id === baseReport.id
+          ? {
+              ...prev,
+              coachingStatus: 'failed',
+              coachingError:
+                err?.message || 'AI coaching request failed. Deterministic feedback is shown below.',
+            }
+          : prev
+      );
+    }
+  };
+
   const handleReportGenerated = async (report: ShadowingAssessmentReport) => {
+    coachingReqSeqRef.current += 1;
+    coachingAbortRef.current?.abort();
+
     setLatestReport(report);
     setActiveDiffMap({ latest: report.wordDiff });
     setActiveDiffSegmentIds(report.segmentIds);
@@ -888,6 +1111,11 @@ export default function App() {
         block: 'start',
       });
     }, 120);
+
+    // Phase 2: Non-blocking tiered Gemini coaching (<= 5 min: native audio; > 5 min: fast Flash Lite telemetry)
+    if (!report.isDemo && report.coachingStatus === 'pending') {
+      void runBackgroundCoaching(report);
+    }
   };
 
   const handleToggleSetting = async (patch: Record<string, boolean | string>) => {
@@ -947,7 +1175,11 @@ export default function App() {
     : null;
 
   const targetPracticeSegments = currentVideo
-    ? currentVideo.segments.filter((s) => selectedSegmentIds.includes(s.id))
+    ? resolveContinuousSelection(
+        currentVideo.segments,
+        selectedSegmentIds,
+        activeSegmentIndex
+      ).segments
     : [];
 
   const isCurrentWordSaved = Boolean(
@@ -997,7 +1229,10 @@ export default function App() {
           <select
             aria-label="Interface language"
             value={locale}
-            onChange={(event) => setLocale(event.target.value)}
+            onChange={(event) => {
+              const next = locales.find((v) => v === event.target.value) ?? 'en';
+              setLocale(next);
+            }}
           >
             {locales.map((value, index) => (
               <option key={value} value={value} lang={value}>
@@ -1116,6 +1351,7 @@ export default function App() {
         selectedWord={selectedWord}
         anchorRect={dictAnchorRect}
         isSaved={isCurrentWordSaved}
+        locale={locale}
         onClose={handleCloseDictionary}
         onSaveWord={handleSaveVocabularyWord}
       />
@@ -1327,6 +1563,7 @@ export default function App() {
               <div className="echo-reader">
                 <TranscriptReader
                   language={currentVideo.language}
+                  locale={locale}
                   segments={currentVideo.segments}
                   activeSegmentIndex={activeSegmentIndex}
                   selectedSegmentIds={selectedSegmentIds}
@@ -1354,13 +1591,12 @@ export default function App() {
               {/* RIGHT COLUMN: Video Player + AI Shadowing Practice */}
               <div className="echo-media space-y-3">
                 <YouTubePlayer
-                  key={currentVideo.videoId}
+                  key={`player-${currentVideo.videoId}`}
                   videoId={currentVideo.videoId}
                   currentTime={currentTime}
                   isPlaying={isPlaying}
                   playbackRate={playbackRate}
                   loopSegment={loopSegment}
-                  autoPauseAtSec={autoPauseAtSec}
                   activeSegmentStartTime={activeSegment?.startTime}
                   onTimeUpdate={setCurrentTime}
                   onPlayStateChange={setIsPlaying}
@@ -1368,21 +1604,18 @@ export default function App() {
                   onToggleLoopSegment={() => handleToggleLoopSegment()}
                   onPrevSegment={handlePrevSegment}
                   onNextSegment={handleNextSegment}
-                  onAutoPauseReached={() => {
-                    setAutoPauseAtSec(null);
-                    setAutoPauseTriggerCount((c) => c + 1);
-                  }}
                   onVideoEnded={() => setVideoEndedCount((c) => c + 1)}
                   playerRefOut={playerHandleRef}
                 />
 
                 {activeSegment && (
                   <ShadowingStudio
-                    key={currentVideo.videoId}
+                    key={`studio-${currentVideo.videoId}`}
                     videoId={currentVideo.videoId}
                     videoTitle={currentVideo.title}
                     channel={currentVideo.channel}
                     language={currentVideo.language}
+                    uiLocale={locale}
                     mode={shadowingMode}
                     showFurigana={showFurigana}
                     allSegments={currentVideo.segments}
@@ -1391,13 +1624,11 @@ export default function App() {
                     isEvaluating={isShadowingBusy}
                     playerHandleRef={playerHandleRef}
                     onModeChange={handleModeChange}
-                    onSetAutoPauseAtSec={setAutoPauseAtSec}
                     onClearLoopSegment={() => setLoopSegment(null)}
                     onReportGenerated={handleReportGenerated}
                     onPreviewStateChange={setS05PreviewState}
                     onBusyStateChange={setIsShadowingBusy}
                     onEvaluationError={setEvaluationError}
-                    autoPauseTriggerCount={autoPauseTriggerCount}
                     videoEndedCount={videoEndedCount}
                     latestReport={latestReport}
                     onAdvanceToNextSegment={handleAdvanceToNextSegment}
@@ -1431,6 +1662,12 @@ export default function App() {
               <div ref={reportSectionRef} className="pt-1">
                 <PerformanceReport
                   report={latestReport}
+                  locale={locale}
+                  onRetryCoaching={
+                    !latestReport.isDemo
+                      ? () => void runBackgroundCoaching(latestReport)
+                      : undefined
+                  }
                   onReplayOriginalSegment={() => {
                     const firstSeg =
                       currentVideo.segments.find((s) =>
@@ -1441,30 +1678,25 @@ export default function App() {
                     }
                   }}
                   onRetryPractice={() => {
-                    const matchedSegs = currentVideo.segments.filter((s) =>
-                      latestReport.segmentIds.includes(s.id)
+                    const normalized = resolveContinuousSelection(
+                      currentVideo.segments,
+                      latestReport.segmentIds,
+                      activeSegmentIndex
                     );
+                    const matchedSegs = normalized.segments;
                     const firstSeg = matchedSegs[0] || activeSegment;
-                    const lastSeg = matchedSegs[matchedSegs.length - 1] || firstSeg;
-                    if (firstSeg && lastSeg) {
+                    if (firstSeg) {
                       if (matchedSegs.length > 1 && latestReport.mode === 'listen_repeat') {
                         setActiveSegmentIndex(firstSeg.index);
-                        setSelectedSegmentIds(matchedSegs.map((s) => s.id));
+                        selectionAnchorIndexRef.current = firstSeg.index;
+                        setSelectedSegmentIds(normalized.ids);
                         setShadowingMode('listen_repeat');
                         setLoopSegment(null);
                         if (triggerStartListenRepeatRef.current) {
                           triggerStartListenRepeatRef.current(matchedSegs);
                         } else {
-                          setAutoPauseAtSec(lastSeg.endTime);
-                          if (playerHandleRef.current?.playRange) {
-                            playerHandleRef.current.playRange(
-                              firstSeg.startTime,
-                              lastSeg.endTime
-                            );
-                          } else {
-                            playerHandleRef.current?.seekTo(firstSeg.startTime, true);
-                            playerHandleRef.current?.play();
-                          }
+                          playerHandleRef.current?.seekTo(firstSeg.startTime, true);
+                          playerHandleRef.current?.play();
                         }
                       } else {
                         handleStartShadowingSegment(firstSeg);
@@ -1527,13 +1759,16 @@ export default function App() {
               if (targetVid) {
                 handleLoadVideoMaterial(targetVid);
                 setShadowingMode(rep.mode);
-                const segments = targetVid.segments.filter((segment) =>
-                  rep.segmentIds.includes(segment.id)
+                const normalized = resolveContinuousSelection(
+                  targetVid.segments,
+                  rep.segmentIds,
+                  0
                 );
-                if (segments.length > 0) {
-                  setActiveSegmentIndex(segments[0].index);
-                  setCurrentTime(segments[0].startTime);
-                  setSelectedSegmentIds(segments.map((segment) => segment.id));
+                if (normalized.segments.length > 0) {
+                  setActiveSegmentIndex(normalized.segments[0].index);
+                  selectionAnchorIndexRef.current = normalized.startIndex;
+                  setCurrentTime(normalized.segments[0].startTime);
+                  setSelectedSegmentIds(normalized.ids);
                 }
               } else {
                 setCurrentVideo(null);

@@ -46,14 +46,16 @@ import {
   analyzeWavAcoustics,
   evaluateAcousticsAndAlignment,
   mergeAudioCoachingIntoReport,
+  normalizeUiLocale,
 } from './server/acoustics.ts';
-import type { WavAcoustics } from './server/acoustics.ts';
+import type { UiLocale, WavAcoustics } from './server/acoustics.ts';
 import {
   GeminiApiError,
   GeminiConfigError,
+  NATIVE_AUDIO_COACHING_MAX_SEC,
   extractYouTubeId,
   fetchYouTubeOembed,
-  generateNativeAudioCoaching,
+  generateTieredShadowingCoaching,
   generateYouTubeShadowingMaterial,
   lookupDictionaryWithGemini,
   synthesizePronunciationWav,
@@ -385,6 +387,7 @@ app.post('/api/dictionary/lookup', async (req, res) => {
   const word = String(body.word || '').trim();
   const sentence = String(body.sentence || '').trim().slice(0, 1500);
   const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
+  const uiLocale = normalizeUiLocale(body.uiLocale ?? body.ui_locale);
 
   if (!word || word.length > 120) {
     res.status(400).json({
@@ -396,17 +399,17 @@ app.post('/api/dictionary/lookup', async (req, res) => {
 
   const normalizedWord = word.normalize('NFC').toLowerCase();
   const sentenceHash = sha256Hex(sentence.normalize('NFC')).slice(0, 16);
-  const cacheKey = sha256Hex(`${language}:${normalizedWord}:${sentenceHash}`);
+  const cacheKey = sha256Hex(`${uiLocale}:${language}:${normalizedWord}:${sentenceHash}`);
 
   // Always check SQLite cache BEFORE hitting Gemini API
   const cached = getCachedDictionary(cacheKey);
   if (cached) {
-    res.json({ ...cached, cached: true });
+    res.json({ ...cached, uiLocale, cached: true });
     return;
   }
 
   try {
-    const result = await lookupDictionaryWithGemini({ word, sentence, language });
+    const result = await lookupDictionaryWithGemini({ word, sentence, language, uiLocale });
     setCachedDictionary(cacheKey, language, word, sentenceHash, result);
     res.json(result);
   } catch (err) {
@@ -530,8 +533,19 @@ async function runShadowingEvaluation(params: {
   videoId?: string;
   videoTitle?: string;
   segmentIds?: string[];
+  deferCoaching?: boolean;
+  uiLocale?: UiLocale;
 }): Promise<Record<string, unknown>> {
-  const { wavBuffer, audioMimeType = 'audio/wav', clientAcoustics, targetText, language, mode } = params;
+  const {
+    wavBuffer,
+    audioMimeType = 'audio/wav',
+    clientAcoustics,
+    targetText,
+    language,
+    mode,
+    deferCoaching = false,
+  } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
   let recognizedText = (params.recognizedText || '').trim();
 
   const hasAudio = Boolean(wavBuffer && wavBuffer.length > 0);
@@ -556,7 +570,13 @@ async function runShadowingEvaluation(params: {
           isClipped: false,
         };
 
-  // If no live transcript was captured and we have voiced audio, transcribe with Gemini
+  // Persist audio bytes FIRST so the learner's recording is never lost even if Gemini is busy
+  let recordingId: string | undefined;
+  if (hasAudio && wavBuffer!.length > 44) {
+    recordingId = saveAudioRecordingBytes(wavBuffer!, audioMimeType);
+  }
+
+  // If no live transcript was captured and we have voiced audio, transcribe with Gemini (bounded 60s timeout)
   if (!recognizedText && hasAudio && wavBuffer!.length > 44 && isGeminiConfigured()) {
     if (acoustics.isValidWav && !acoustics.isSilent) {
       try {
@@ -576,44 +596,68 @@ async function runShadowingEvaluation(params: {
     acoustics,
     mode,
     simulatedTake: !hasAudio,
+    uiLocale,
   });
 
-  // Native audio pronunciation coaching via gemini-4-hydrogen (NEVER alters numeric scores)
-  if (
-    report.hardGateTriggered === false &&
-    hasAudio &&
-    wavBuffer!.length > 44 &&
-    isGeminiConfigured()
-  ) {
+  if (recordingId) {
+    report.recordingId = recordingId;
+    report.audioUrl = `/api/audio/${recordingId}`;
+  }
+
+  const effectiveDurationSec =
+    Number(report.durationSec ?? params.durationSec ?? acoustics.durationSec ?? 0) || 0;
+  const coachingTier: 'native_audio' | 'telemetry' =
+    effectiveDurationSec <= NATIVE_AUDIO_COACHING_MAX_SEC && hasAudio && wavBuffer!.length > 44
+      ? 'native_audio'
+      : 'telemetry';
+  report.coachingTier = coachingTier;
+
+  const canRunAiCoaching = report.hardGateTriggered === false && isGeminiConfigured();
+
+  if (deferCoaching) {
+    report.coachingStatus = canRunAiCoaching ? 'pending' : 'complete';
+    report.analysisMethod = canRunAiCoaching
+      ? 'deterministic_acoustics_pending_coaching'
+      : 'deterministic_acoustics_only';
+  } else if (canRunAiCoaching) {
     try {
-      const coaching = await generateNativeAudioCoaching({
+      const tiered = await generateTieredShadowingCoaching({
         detReport: report,
-        wavBuffer: wavBuffer!,
+        audioBuffer: hasAudio ? wavBuffer : null,
         audioMimeType,
         language,
         mode,
+        durationSec: effectiveDurationSec,
+        uiLocale,
       });
-      report = mergeAudioCoachingIntoReport(report, coaching, GEMINI_HYDROGEN_MODEL);
+      report = mergeAudioCoachingIntoReport(
+        report,
+        tiered.coaching,
+        tiered.modelName,
+        tiered.coachingSourcePrefix,
+        tiered.categoryLabel
+      );
+      report.coachingStatus = 'complete';
+      report.coachingTier = tiered.tier;
+      report.analysisMethod = tiered.analysisMethod;
+      if (tiered.fallbackNotice) {
+        report.coachingError = tiered.fallbackNotice;
+      }
     } catch (err) {
+      report.coachingStatus = 'failed';
       report.coachingError =
-        err instanceof Error ? err.message : 'Native audio coaching unavailable for this take.';
+        err instanceof Error ? err.message : 'AI coaching unavailable for this take.';
+      report.analysisMethod = 'deterministic_acoustics_only';
     }
-  }
-
-  // Persist audio bytes so playback works in PerformanceReport & History
-  if (hasAudio && wavBuffer!.length > 44) {
-    const recordingId = saveAudioRecordingBytes(wavBuffer!, audioMimeType);
-    report.recordingId = recordingId;
-    report.audioUrl = `/api/audio/${recordingId}`;
+  } else {
+    report.coachingStatus = 'complete';
+    report.analysisMethod = 'deterministic_acoustics_only';
   }
 
   if (params.videoId) report.videoId = params.videoId;
   if (params.videoTitle) report.videoTitle = params.videoTitle;
   if (params.segmentIds) report.segmentIds = params.segmentIds;
-  report.analysisMethod =
-    typeof report.coachingSource === 'string' && report.coachingSource.startsWith('gemini_native_audio')
-      ? 'deterministic_acoustics_gemini_coaching'
-      : 'deterministic_acoustics_only';
+  report.uiLocale = uiLocale;
 
   return report;
 }
@@ -630,6 +674,7 @@ app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
     const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
     const mode: 'listen_repeat' | 'simultaneous' =
       body.mode === 'simultaneous' ? 'simultaneous' : 'listen_repeat';
+    const uiLocale = normalizeUiLocale(body.ui_locale ?? body.uiLocale);
     const recognizedText = String(body.recognized_text || body.recognizedText || '').trim();
     const durationSec = Number(body.duration_sec ?? body.durationSec ?? 0) || 0;
     const targetDurationSec = Number(body.target_duration_sec ?? body.targetDurationSec ?? 0) || 0;
@@ -639,6 +684,11 @@ app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
         ? Number(meanConfRaw)
         : null;
     const clientAcoustics = parseClientAcoustics(body.client_acoustics_json, durationSec);
+    const deferCoaching =
+      body.defer_coaching === 'true' ||
+      body.defer_coaching === true ||
+      body.deferCoaching === 'true' ||
+      body.deferCoaching === true;
 
     let segmentIds: string[] | undefined;
     if (typeof body.segment_ids === 'string' && body.segment_ids.trim()) {
@@ -669,11 +719,120 @@ app.post('/api/shadowing/analyze', upload.single('audio'), async (req, res) => {
       videoId: typeof body.video_id === 'string' ? body.video_id : undefined,
       videoTitle: typeof body.video_title === 'string' ? body.video_title : undefined,
       segmentIds,
+      deferCoaching,
+      uiLocale,
     });
 
     res.json(report);
   } catch (err) {
     sendErrorResponse(res, err, 'Shadowing analysis failed.');
+  }
+});
+
+// Phase 2: Non-blocking Tiered AI Coaching (<= 5 min: native audio via gemini-4-hydrogen w/ fallback; > 5 min: fast Flash Lite telemetry)
+app.post('/api/shadowing/coach', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const baseReport =
+      body.report && typeof body.report === 'object'
+        ? (body.report as Record<string, unknown>)
+        : null;
+
+    if (!baseReport) {
+      res.status(400).json({ error: 'report payload is required.', detail: 'report payload is required.' });
+      return;
+    }
+
+    const uiLocale = normalizeUiLocale(body.uiLocale ?? body.ui_locale ?? baseReport.uiLocale);
+
+    if (!isGeminiConfigured()) {
+      const noKeyMsg: Record<UiLocale, string> = {
+        en: 'GEMINI_API_KEY is not configured. Showing deterministic acoustic coaching.',
+        ja: 'GEMINI_API_KEY が未設定のため、音響データに基づく基本指導を表示しています。',
+        'zh-Hant': '尚未設定 GEMINI_API_KEY，目前顯示聲學基礎分析指導。',
+        'zh-Hans': '尚未设置 GEMINI_API_KEY，目前显示声学基础分析指导。',
+      };
+      res.json({
+        coachingStatus: 'failed',
+        coachingError: noKeyMsg[uiLocale],
+        uiLocale,
+      });
+      return;
+    }
+
+    const language: 'en' | 'ja' = (body.language ?? baseReport.language) === 'ja' ? 'ja' : 'en';
+    const mode: 'listen_repeat' | 'simultaneous' =
+      (body.mode ?? baseReport.mode) === 'simultaneous' ? 'simultaneous' : 'listen_repeat';
+    const metricsObj = (baseReport.metrics || {}) as Record<string, unknown>;
+    const durationSec =
+      Number(body.durationSec ?? baseReport.durationSec ?? metricsObj.durationSec ?? 0) || 0;
+    const recordingId = String(body.recordingId ?? baseReport.recordingId ?? '').trim();
+
+    let audioBuffer: Buffer | null = null;
+    let audioMimeType = 'audio/wav';
+    // Only load saved audio from disk when within the 5-minute native audio coaching threshold
+    if (
+      durationSec <= NATIVE_AUDIO_COACHING_MAX_SEC &&
+      recordingId &&
+      SAFE_ID_REGEX.test(recordingId)
+    ) {
+      const info = getRecordingInfo(recordingId);
+      if (info && fs.existsSync(info.filePath)) {
+        try {
+          audioBuffer = fs.readFileSync(info.filePath);
+          audioMimeType = info.mimeType;
+        } catch {
+          audioBuffer = null;
+        }
+      }
+    }
+
+    try {
+      const tiered = await generateTieredShadowingCoaching({
+        detReport: baseReport,
+        audioBuffer,
+        audioMimeType,
+        language,
+        mode,
+        durationSec,
+        uiLocale,
+      });
+      const merged = mergeAudioCoachingIntoReport(
+        baseReport,
+        tiered.coaching,
+        tiered.modelName,
+        tiered.coachingSourcePrefix,
+        tiered.categoryLabel
+      );
+      res.json({
+        uiLocale,
+        coachingStatus: 'complete',
+        coachingTier: tiered.tier,
+        coachingSource: merged.coachingSource,
+        coachingError: tiered.fallbackNotice || undefined,
+        analysisMethod: tiered.analysisMethod,
+        audioCoaching: merged.audioCoaching,
+        phoneme_issues: merged.phoneme_issues,
+        rhythm_and_intonation_notes: merged.rhythm_and_intonation_notes,
+        top_2_actionable_drills: merged.top_2_actionable_drills,
+        encouragement: merged.encouragement,
+        pronunciationFeedback: merged.pronunciationFeedback,
+        improvementSuggestions: merged.improvementSuggestions,
+        scoreExplanation: merged.scoreExplanation,
+      });
+    } catch (coachErr) {
+      const errMsg =
+        coachErr instanceof Error ? coachErr.message : 'AI pronunciation coaching unavailable.';
+      res.json({
+        uiLocale,
+        coachingStatus: 'failed',
+        coachingTier: durationSec <= NATIVE_AUDIO_COACHING_MAX_SEC ? 'native_audio' : 'telemetry',
+        coachingError: errMsg,
+        analysisMethod: 'deterministic_acoustics_only',
+      });
+    }
+  } catch (err) {
+    sendErrorResponse(res, err, 'Shadowing coaching failed.');
   }
 });
 
@@ -689,6 +848,7 @@ app.post('/api/shadowing/evaluate', async (req, res) => {
     const language: 'en' | 'ja' = body.language === 'ja' ? 'ja' : 'en';
     const mode: 'listen_repeat' | 'simultaneous' =
       body.mode === 'simultaneous' ? 'simultaneous' : 'listen_repeat';
+    const uiLocale = normalizeUiLocale(body.uiLocale ?? body.ui_locale);
     const recognizedText = String(
       body.webSpeechTranscript || body.recognizedText || body.recognized_text || ''
     ).trim();
@@ -709,6 +869,7 @@ app.post('/api/shadowing/evaluate', async (req, res) => {
       mode,
       durationSec,
       targetDurationSec,
+      uiLocale,
     });
 
     res.json(report);
@@ -881,15 +1042,21 @@ async function startServer() {
     process.env.NODE_ENV === 'production' ||
     (process.env.NODE_ENV !== 'development' && fs.existsSync(distDir));
 
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (!isProduction) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: !hmrDisabled,
+        ws: hmrDisabled ? false : undefined,
+        watch: hmrDisabled ? null : {},
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
     app.use(express.static(distDir));
@@ -897,6 +1064,21 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[EchoLearning] Received ${signal}, shutting down cleanly...`);
+    httpServer.close(() => {
+      void (viteServer ? viteServer.close() : Promise.resolve()).finally(() => {
+        process.exit(0);
+      });
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   httpServer.listen(SERVER_PORT, '0.0.0.0', () => {
     console.log(

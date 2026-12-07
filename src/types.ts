@@ -110,6 +110,7 @@ export interface DictionaryLookupResult {
   word: string;
   lemma: string;
   language: LanguageCode;
+  uiLocale?: UiLocale;
   reading: string;       // Hiragana for JA, or phonetic spelling for EN
   romaji?: string;       // Romaji for JA
   ipa?: string;          // IPA for EN (or phonetic JA)
@@ -205,6 +206,7 @@ export interface ShadowingAssessmentReport {
   videoTitle: string;
   channel?: string;
   language: LanguageCode;
+  uiLocale?: UiLocale;
   segmentIds: string[];
   mode: ShadowingMode;
   createdAt: string;
@@ -251,6 +253,8 @@ export interface ShadowingAssessmentReport {
   top_2_actionable_drills?: string[];
   encouragement?: string;
   coachingSource?: string;
+  coachingStatus?: 'pending' | 'loading' | 'complete' | 'failed';
+  coachingTier?: 'native_audio' | 'telemetry';
   coachingError?: string;
   audioDataUrl?: string;
   audioUrl?: string;

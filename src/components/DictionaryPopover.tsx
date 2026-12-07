@@ -10,7 +10,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { DictionaryLookupResult } from '../types';
+import { DictionaryLookupResult, UiLocale } from '../types';
 
 interface DictionaryPopoverProps {
   lookupResult: DictionaryLookupResult | null;
@@ -19,9 +19,115 @@ interface DictionaryPopoverProps {
   selectedWord: string | null;
   anchorRect: { x: number; y: number } | null;
   isSaved: boolean;
+  locale?: UiLocale;
   onClose: () => void;
   onSaveWord: (entry: DictionaryLookupResult) => void;
 }
+
+const DICT_COPY: Record<
+  UiLocale,
+  {
+    dialogLabel: string;
+    title: string;
+    closeLabel: string;
+    baseLabel: string;
+    listen: string;
+    save: string;
+    saved: string;
+    loading: (word: string) => string;
+    meaningTitle: string;
+    dictTitleJa: string;
+    dictTitleEn: string;
+    bilingualExamples: string;
+    usageExample: string;
+    pitchAccent: string;
+    stressPattern: string;
+    pronunciationTip: string;
+    ttsPlayFailed: string;
+    ttsUnavailable: string;
+  }
+> = {
+  en: {
+    dialogLabel: 'Floating Contextual Dictionary',
+    title: 'Live Dictionary',
+    closeLabel: 'Close floating dictionary',
+    baseLabel: 'Base:',
+    listen: 'Listen',
+    save: 'Save',
+    saved: 'Saved',
+    loading: (w) => `Looking up "${w}" in contextual dictionary...`,
+    meaningTitle: 'Meaning & Translation',
+    dictTitleJa: 'Japanese–English Dictionary',
+    dictTitleEn: 'English Dictionary',
+    bilingualExamples: 'Bilingual Examples',
+    usageExample: 'Usage Example',
+    pitchAccent: 'Pitch Accent: ',
+    stressPattern: 'Stress Pattern: ',
+    pronunciationTip: 'Pronunciation Tip: ',
+    ttsPlayFailed: 'Audio playback failed in browser.',
+    ttsUnavailable: 'TTS unavailable',
+  },
+  ja: {
+    dialogLabel: 'ライブ辞書ポップアップ',
+    title: 'ライブ辞書',
+    closeLabel: '辞書ウィンドウを閉じる',
+    baseLabel: '基本形：',
+    listen: '発音',
+    save: '保存',
+    saved: '保存済',
+    loading: (w) => `「${w}」を文脈辞書で検索しています…`,
+    meaningTitle: '文脈での意味・解説',
+    dictTitleJa: '日本語辞典・語釈',
+    dictTitleEn: '英和辞典・語釈',
+    bilingualExamples: '会話例文・対訳',
+    usageExample: '使用例',
+    pitchAccent: 'ピッチアクセント：',
+    stressPattern: 'アクセント・強勢：',
+    pronunciationTip: '発音のコツ：',
+    ttsPlayFailed: 'ブラウザでの音声再生に失敗しました。',
+    ttsUnavailable: '音声合成を利用できません',
+  },
+  'zh-Hant': {
+    dialogLabel: '即時語境詞典視窗',
+    title: '即時詞典',
+    closeLabel: '關閉即時詞典',
+    baseLabel: '原形：',
+    listen: '發音',
+    save: '收藏',
+    saved: '已收藏',
+    loading: (w) => `正在查詢「${w}」的語境釋義…`,
+    meaningTitle: '語境釋義與翻譯',
+    dictTitleJa: '日繁詞典釋義',
+    dictTitleEn: '英繁詞典釋義',
+    bilingualExamples: '雙語對話例句',
+    usageExample: '使用例句',
+    pitchAccent: '高低音調：',
+    stressPattern: '重音位置：',
+    pronunciationTip: '發音技巧：',
+    ttsPlayFailed: '瀏覽器音訊播放失敗。',
+    ttsUnavailable: '暫時無法播放語音',
+  },
+  'zh-Hans': {
+    dialogLabel: '实时语境词典窗口',
+    title: '实时词典',
+    closeLabel: '关闭实时词典',
+    baseLabel: '原形：',
+    listen: '发音',
+    save: '收藏',
+    saved: '已收藏',
+    loading: (w) => `正在查询「${w}」的语境释义…`,
+    meaningTitle: '语境释义与翻译',
+    dictTitleJa: '日简词典释义',
+    dictTitleEn: '英简词典释义',
+    bilingualExamples: '双语对话例句',
+    usageExample: '使用例句',
+    pitchAccent: '高低音调：',
+    stressPattern: '重音位置：',
+    pronunciationTip: '发音技巧：',
+    ttsPlayFailed: '浏览器音频播放失败。',
+    ttsUnavailable: '暂时无法播放语音',
+  },
+};
 
 export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
   lookupResult,
@@ -30,9 +136,11 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
   selectedWord,
   anchorRect,
   isSaved,
+  locale = 'en',
   onClose,
   onSaveWord,
 }) => {
+  const copy = DICT_COPY[locale] || DICT_COPY.en;
   const [isPlayingTts, setIsPlayingTts] = useState(false);
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
@@ -136,7 +244,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       });
       const data = await response.json();
       if (!response.ok || !data.audioBase64) {
-        throw new Error(data.error || 'Could not synthesize pronunciation audio.');
+        throw new Error(data.error || copy.ttsUnavailable);
       }
       const audio = new Audio(
         `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
@@ -144,7 +252,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       audio.onended = () => setIsPlayingTts(false);
       audio.onerror = () => {
         setIsPlayingTts(false);
-        setTtsError('Audio playback failed in browser.');
+        setTtsError(copy.ttsPlayFailed);
       };
       await audio.play();
     } catch (err: any) {
@@ -161,7 +269,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
         }
       }
       setIsPlayingTts(false);
-      setTtsError(err?.message || 'TTS unavailable');
+      setTtsError(err?.message || copy.ttsUnavailable);
     }
   };
 
@@ -183,7 +291,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
             }
       }
       role="dialog"
-      aria-label="Floating Contextual Dictionary"
+      aria-label={copy.dialogLabel}
       className={
         isMobileViewport
           ? 'fixed inset-x-0 bottom-0 z-50 rounded-t-2xl max-h-[65vh] overflow-y-auto bg-[#1e2331] text-[#eef1fa] border-t border-[#525a6d] shadow-2xl p-4'
@@ -199,7 +307,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       >
         <div className="flex items-center gap-1.5 text-xs text-[#b8c1d4] min-w-0">
           {!isMobileViewport && <GripHorizontal className="w-3.5 h-3.5 text-[#b8c1d4] shrink-0" />}
-          <span className="font-semibold text-[#eef1fa]">Live Dictionary</span>
+          <span className="font-semibold text-[#eef1fa]">{copy.title}</span>
           {lookupResult && (
             <>
               <span aria-hidden="true">·</span>
@@ -211,7 +319,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close floating dictionary"
+          aria-label={copy.closeLabel}
           className="p-1 text-[#b8c1d4] hover:text-white hover:bg-[#332b57] rounded-md transition-colors cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" />
@@ -239,7 +347,9 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               <span className="font-mono-tabular">({lookupResult.romaji})</span>
             )}
             {lookupResult?.lemma && lookupResult.lemma !== lookupResult.word && (
-              <span>Base: {lookupResult.lemma}</span>
+              <span>
+                {copy.baseLabel} {lookupResult.lemma}
+              </span>
             )}
           </div>
         </div>
@@ -259,7 +369,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               ) : (
                 <Volume2 className="w-3.5 h-3.5 text-[#c3bbff]" />
               )}
-              <span>Listen</span>
+              <span>{copy.listen}</span>
             </button>
 
             <button
@@ -274,12 +384,12 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               {isSaved ? (
                 <>
                   <BookmarkCheck className="w-3.5 h-3.5" />
-                  <span>Saved</span>
+                  <span>{copy.saved}</span>
                 </>
               ) : (
                 <>
                   <BookmarkPlus className="w-3.5 h-3.5" />
-                  <span>Save</span>
+                  <span>{copy.save}</span>
                 </>
               )}
             </button>
@@ -290,7 +400,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       {isLoading && (
         <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#b8c1d4]">
           <Loader2 className="w-4 h-4 animate-spin text-[#c3bbff]" />
-          <span>Looking up "{selectedWord}" in English/Japanese dictionary...</span>
+          <span>{copy.loading(selectedWord || '')}</span>
         </div>
       )}
 
@@ -308,7 +418,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
             <div className="p-2.5 bg-[#332b57] border border-[#c3bbff]/30 rounded-lg">
               <div className="font-semibold text-[#c3bbff] mb-0.5 flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-[#c3bbff]" />
-                <span>Meaning &amp; Translation</span>
+                <span>{copy.meaningTitle}</span>
               </div>
               <p className="text-[#eef1fa] leading-relaxed">
                 {lookupResult.contextualMeaning}
@@ -321,9 +431,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               <div className="font-semibold text-[#eef1fa] mb-1.5 flex items-center gap-1.5">
                 <BookOpen className="w-3.5 h-3.5 text-[#c3bbff]" />
                 <span>
-                  {lookupResult.language === 'ja'
-                    ? 'Japanese–English Dictionary (Jisho)'
-                    : 'English–Japanese Dictionary'}
+                  {lookupResult.language === 'ja' ? copy.dictTitleJa : copy.dictTitleEn}
                 </span>
               </div>
               <ul className="list-disc list-inside space-y-1 text-[#d4d7e1]">
@@ -340,7 +448,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
             <div className="p-2.5 bg-[#151925] border border-[#525a6d]/70 rounded-lg">
               <div className="font-semibold text-[#c3bbff] mb-1.5 flex items-center gap-1.5">
                 <MessagesSquare className="w-3.5 h-3.5 text-[#c3bbff]" />
-                <span>Bilingual Examples</span>
+                <span>{copy.bilingualExamples}</span>
               </div>
               <div className="space-y-2">
                 {lookupResult.conversationExamples.map((ex, i) => (
@@ -361,7 +469,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
             <div className="p-2.5 bg-[#151925] border border-[#525a6d]/70 rounded-lg">
               <div className="font-semibold text-[#c3bbff] mb-1 flex items-center gap-1.5">
                 <MessagesSquare className="w-3.5 h-3.5 text-[#c3bbff]" />
-                <span>Usage Example</span>
+                <span>{copy.usageExample}</span>
               </div>
               <div className="font-medium text-[#eef1fa] leading-snug">
                 {lookupResult.usageExample}
@@ -379,7 +487,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               {hasGenuinePitchAccent && (
                 <div>
                   <span className="text-[#b8c1d4] font-medium">
-                    {lookupResult.language === 'ja' ? 'Pitch Accent: ' : 'Stress Pattern: '}
+                    {lookupResult.language === 'ja' ? copy.pitchAccent : copy.stressPattern}
                   </span>
                   <span className="text-[#eef1fa] font-semibold">
                     {lookupResult.pitchAccent}
@@ -388,7 +496,7 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               )}
               {lookupResult.pronunciationTip && (
                 <div className="text-[#d4d7e1]">
-                  <span className="text-[#b8c1d4] font-medium">Pronunciation Tip: </span>
+                  <span className="text-[#b8c1d4] font-medium">{copy.pronunciationTip}</span>
                   {lookupResult.pronunciationTip}
                 </div>
               )}

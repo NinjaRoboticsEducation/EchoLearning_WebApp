@@ -15,8 +15,43 @@ function sanitizeModelId(raw: string | undefined, fallback: string): string {
   return trimmed;
 }
 
+function parseCliPort(argv: string[]): number | null {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--port' || arg === '-p') {
+      const next = Number(argv[i + 1]);
+      if (Number.isInteger(next) && next > 0 && next < 65536) return next;
+    } else if (arg.startsWith('--port=')) {
+      const next = Number(arg.slice('--port='.length));
+      if (Number.isInteger(next) && next > 0 && next < 65536) return next;
+    }
+  }
+  return null;
+}
+
 export const SERVER_PORT = (() => {
-  const parsed = Number(process.env.PORT || process.env.API_PORT || 3000);
+  const cliPort = parseCliPort(process.argv);
+  if (cliPort !== null) return cliPort;
+
+  const nginxPort = Number(process.env.NGINX_PORT || 0);
+  const envPort = Number(process.env.PORT || 0);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT || process.env.API_PORT || 3000);
+  const safeFallback =
+    Number.isInteger(defaultAppPort) && defaultAppPort > 0 && defaultAppPort < 65536
+      ? defaultAppPort
+      : 3000;
+
+  // In AI Studio / Cloud Run dev containers, Nginx owns NGINX_PORT (8080) and proxies to DEFAULT_APP_PORT (3000).
+  if (
+    envPort > 0 &&
+    nginxPort > 0 &&
+    envPort === nginxPort &&
+    process.env.NODE_ENV !== 'production'
+  ) {
+    return safeFallback;
+  }
+
+  const parsed = envPort || safeFallback;
   return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : 3000;
 })();
 

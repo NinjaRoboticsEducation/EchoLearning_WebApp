@@ -12,8 +12,24 @@ import {
   GEMINI_TTS_MODEL,
   getGeminiApiKey,
 } from './config.ts';
-import type { AudioCoachingFeedback, AudioPhonemeIssue } from './acoustics.ts';
-import { cleanAsrRepetitions } from './acoustics.ts';
+import type { AudioCoachingFeedback, AudioPhonemeIssue, UiLocale } from './acoustics.ts';
+import { cleanAsrRepetitions, normalizeUiLocale } from './acoustics.ts';
+
+export type { UiLocale };
+export { normalizeUiLocale };
+
+function describeOutputLanguage(uiLocale: UiLocale): string {
+  switch (uiLocale) {
+    case 'zh-Hant':
+      return 'Traditional Chinese (繁體中文 / 台灣常用表達). You MUST write ALL explanations, meanings, definitions, translations, part-of-speech labels, pronunciation tips, rhythm/intonation notes, drills, and encouragement strictly in natural Traditional Chinese (繁體中文). NEVER use Simplified Chinese characters.';
+    case 'zh-Hans':
+      return 'Simplified Chinese (简体中文). You MUST write ALL explanations, meanings, definitions, translations, part-of-speech labels, pronunciation tips, rhythm/intonation notes, drills, and encouragement strictly in natural Simplified Chinese (简体中文).';
+    case 'ja':
+      return 'Japanese (日本語). You MUST write ALL explanations, meanings, definitions, translations, part-of-speech labels, pronunciation tips, rhythm/intonation notes, drills, and encouragement strictly in natural Japanese (日本語).';
+    default:
+      return 'English. Write ALL explanations, meanings, definitions, translations, part-of-speech labels, pronunciation tips, rhythm/intonation notes, drills, and encouragement in clear, natural English.';
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Custom Error Hierarchy
@@ -672,22 +688,27 @@ export async function lookupDictionaryWithGemini(params: {
   word: string;
   sentence: string;
   language: 'en' | 'ja';
+  uiLocale?: UiLocale;
 }): Promise<Record<string, unknown>> {
   const { word, sentence, language } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
   const ai = getAi();
 
   const prompt = [
     'You are EchoLearning’s contextual bilingual dictionary for English and Japanese language learners.',
     `Target word: ${word}`,
-    `Language: ${language === 'ja' ? 'Japanese (ja)' : 'English (en)'}`,
+    `Studied target language: ${language === 'ja' ? 'Japanese (ja)' : 'English (en)'}`,
     `Source sentence context: ${sentence || '(no sentence context)'}`,
+    `Learner UI / explanation output language: ${describeOutputLanguage(uiLocale)}`,
     'Instructions:',
+    `- Keep \`word\`, \`lemma\`, \`reading\`, \`romaji\`, \`ipa\`, \`usageExample\`, and each \`conversationExamples[].sentence\` strictly in the studied target language (${language === 'ja' ? 'Japanese' : 'English'}).`,
+    `- Write \`partOfSpeech\`, \`contextualMeaning\`, \`dictionaryDefinitions\`, \`usageExampleTranslation\`, each \`conversationExamples[].translation\`, and \`pronunciationTip\` strictly in the learner's UI language (${uiLocale}).`,
     '- Explain `contextualMeaning` specifically as used in the source sentence.',
     '- Provide 2–3 clear `dictionaryDefinitions`.',
-    '- For Japanese: set `reading` to accurate Hiragana (Furigana), `romaji` to Hepburn Romaji, `pitchAccent` to standard Tokyo pitch accent (e.g. "Heiban [0] (平板型)" or "Nakadaka [2]"), and `ipa` optional.',
-    '- For English: set `ipa` to General American IPA (e.g. "/ˈʃædoʊɪŋ/"), `reading` to syllable stress guide (e.g. "SHA-dow-ing"), `pitchAccent` to primary stress pattern, and `romaji` to empty string.',
+    '- For Japanese target words: set `reading` to accurate Hiragana (Furigana), `romaji` to Hepburn Romaji, `pitchAccent` to standard Tokyo pitch accent (e.g. "Heiban [0] (平板型)" or "Nakadaka [2]"), and `ipa` optional.',
+    '- For English target words: set `ipa` to General American IPA (e.g. "/ˈʃædoʊɪŋ/"), `reading` to syllable stress guide (e.g. "SHA-dow-ing"), `pitchAccent` to primary stress pattern, and `romaji` to empty string.',
     '- Provide a practical `pronunciationTip` focused on articulation, linking, or mora/stress timing.',
-    '- Provide 1–2 short `conversationExamples` with natural English translations.',
+    '- Provide 1–2 short `conversationExamples` with natural translations in the learner’s UI language.',
   ].join('\n');
 
   const response = await withGeminiRetry(() =>
@@ -702,15 +723,22 @@ export async function lookupDictionaryWithGemini(params: {
   );
 
   const parsed = JSON.parse(response.text || '{}') as Record<string, unknown>;
+  const defaultPos: Record<UiLocale, string> = {
+    en: 'expression',
+    ja: '表現',
+    'zh-Hant': '用語',
+    'zh-Hans': '用语',
+  };
   return {
     word: String(parsed.word || word),
     lemma: String(parsed.lemma || word),
     language,
+    uiLocale,
     reading: String(parsed.reading || ''),
     romaji: parsed.romaji ? String(parsed.romaji) : undefined,
     ipa: parsed.ipa ? String(parsed.ipa) : undefined,
     pitchAccent: parsed.pitchAccent ? String(parsed.pitchAccent) : undefined,
-    partOfSpeech: String(parsed.partOfSpeech || 'expression'),
+    partOfSpeech: String(parsed.partOfSpeech || defaultPos[uiLocale]),
     contextualMeaning: String(parsed.contextualMeaning || ''),
     dictionaryDefinitions: Array.isArray(parsed.dictionaryDefinitions)
       ? parsed.dictionaryDefinitions.map(String)
@@ -787,6 +815,22 @@ async function withGeminiAudioPart<T>(
 // 3. Post-Recording Audio Transcription Fallback (gemini-3.5-transcribe)
 // ---------------------------------------------------------------------------
 
+export const NATIVE_AUDIO_COACHING_MAX_SEC = 300; // 5-minute threshold
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new GeminiApiError(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`, 504));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function transcribeAudioWithGemini(
   audioBuffer: Buffer,
   language: 'en' | 'ja',
@@ -795,30 +839,39 @@ export async function transcribeAudioWithGemini(
   const ai = getAi();
   const langLabel = language === 'ja' ? 'Japanese' : 'English';
 
-  const response = await withGeminiAudioPart(audioBuffer, mimeType, (audioPart) =>
-    withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: GEMINI_TRANSCRIBE_MODEL,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              audioPart,
+  const response = await withTimeout(
+    withGeminiAudioPart(audioBuffer, mimeType, (audioPart) =>
+      withGeminiRetry(
+        () =>
+          ai.models.generateContent({
+            model: GEMINI_TRANSCRIBE_MODEL,
+            contents: [
               {
-                text: `Transcribe the spoken ${langLabel} speech in this audio verbatim. Return ONLY the exact spoken words with natural punctuation—no commentary, no translation, and if there is only silence or noise return an empty string.`,
+                role: 'user',
+                parts: [
+                  audioPart,
+                  {
+                    text: `Transcribe the spoken ${langLabel} speech in this audio verbatim. Return ONLY the exact spoken words with natural punctuation—no commentary, no translation, and if there is only silence or noise return an empty string.`,
+                  },
+                ],
               },
             ],
-          },
-        ],
-      })
-    )
+          }),
+        2,
+        600
+      )
+    ),
+    60_000,
+    'Audio transcription'
   );
 
   return cleanAsrRepetitions((response.text || '').trim());
 }
 
 // ---------------------------------------------------------------------------
-// 4. Native Audio Pronunciation Coaching (gemini-4-hydrogen)
+// 4. Tiered Shadowing Pronunciation Coaching
+//    - <= 5 min: Native audio coaching via gemini-4-hydrogen (ThinkingLevel.MEDIUM, 60s cap)
+//    - > 5 min (or fallback): Fast DSP telemetry + word-diff coaching via gemini-3.1-flash-lite (25s cap)
 // ---------------------------------------------------------------------------
 
 const AUDIO_COACHING_SCHEMA: Schema = {
@@ -856,66 +909,11 @@ const AUDIO_COACHING_SCHEMA: Schema = {
   ],
 };
 
-export async function generateNativeAudioCoaching(params: {
-  detReport: Record<string, unknown>;
-  wavBuffer: Buffer;
-  audioMimeType?: string;
-  language: 'en' | 'ja';
-  mode: 'listen_repeat' | 'simultaneous';
-}): Promise<AudioCoachingFeedback> {
-  const { detReport, wavBuffer, audioMimeType, language, mode } = params;
-  const ai = getAi();
-
-  const dims = (detReport.dimensions || {}) as Record<string, unknown>;
-  // Truncate very long scripts (>3000 chars) in the prompt so context stays focused while full audio is inspected
-  const rawTarget = String(detReport.targetText || '');
-  const rawRecognized = String(detReport.recognizedTranscript || '');
-  const targetSample =
-    rawTarget.length > 3000 ? `${rawTarget.slice(0, 1800)} ... ${rawTarget.slice(-1000)}` : rawTarget;
-  const recognizedSample =
-    rawRecognized.length > 3000
-      ? `${rawRecognized.slice(0, 1800)} ... ${rawRecognized.slice(-1000)}`
-      : rawRecognized;
-
-  const prompt = [
-    'You are an expert English/Japanese shadowing pronunciation coach listening directly to the learner’s raw audio recording.',
-    'Numeric scores were already computed deterministically—DO NOT invent or contradict numeric scores. Focus purely on specific audible phonetic, mora/stress, rhythm, and intonation coaching.',
-    `Language: ${language === 'ja' ? 'Japanese' : 'English'}`,
-    `Mode: ${mode}`,
-    `Target text: ${targetSample}`,
-    `Recognized transcript: ${recognizedSample}`,
-    `Deterministic telemetry: overall=${detReport.overallScore}%, accuracy=${dims.contentAccuracy}%, pronunciation=${dims.pronunciation}%, fluency=${dims.fluency}%, prosody=${dims.prosody}%, speechRate=${detReport.speechRateValue} ${detReport.speechRateUnit} (target ${detReport.targetRateValue}), F0_std=${detReport.f0StdSt} ST, unplannedPauses=${detReport.unplannedPauseCount}.`,
-    'Instructions:',
-    language === 'ja'
-      ? '- Inspect audible Japanese pitch accent drops (高低アクセント), long vowels (長音), geminate stops (促音 っ), flap /r/, and mora evenness.'
-      : '- Inspect audible English vowel reduction, consonant clusters, final stops, word stress, linking, and phrase-final intonation.',
-    '- Return up to 4 specific `phoneme_issues` anchored to actual words in the target text.',
-    '- Return 2–3 concise `rhythm_and_intonation_notes`.',
-    '- Return exactly 2 concrete `top_2_actionable_drills` the learner can run immediately.',
-    '- Return one warm, specific 1–2 sentence `encouragement`.',
-  ].join('\n');
-
-  const response = await withGeminiAudioPart(wavBuffer, audioMimeType, (audioPart) =>
-    withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: GEMINI_HYDROGEN_MODEL,
-        contents: [
-          {
-            role: 'user',
-            parts: [audioPart, { text: prompt }],
-          },
-        ],
-        config: {
-          // NOTE: gemini-4-hydrogen uses default sampling; NEVER pass temperature/topP/topK
-          thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-          responseMimeType: 'application/json',
-          responseSchema: AUDIO_COACHING_SCHEMA,
-        },
-      })
-    )
-  );
-
-  const parsed = JSON.parse(response.text || '{}') as Partial<AudioCoachingFeedback>;
+function parseCoachingResponse(
+  rawText: string,
+  uiLocale: UiLocale = 'en'
+): AudioCoachingFeedback {
+  const parsed = JSON.parse(rawText || '{}') as Partial<AudioCoachingFeedback>;
   const issues: AudioPhonemeIssue[] = Array.isArray(parsed.phoneme_issues)
     ? parsed.phoneme_issues
         .filter((i) => i && typeof i.word === 'string')
@@ -930,6 +928,13 @@ export async function generateNativeAudioCoaching(params: {
         }))
     : [];
 
+  const defaultEncouragement: Record<UiLocale, string> = {
+    en: 'Great take—keep practicing the drills above to lock in natural rhythm.',
+    ja: '素晴らしい録音です！上の重点ドリルを続けて自然なリズムを定着させましょう。',
+    'zh-Hant': '很棒的練習！持續進行上方的重點訓練，就能穩定掌握自然語調與節奏。',
+    'zh-Hans': '很棒的练习！持续进行上方的重点训练，就能稳定掌握自然语调与节奏。',
+  };
+
   return {
     phoneme_issues: issues,
     rhythm_and_intonation_notes: Array.isArray(parsed.rhythm_and_intonation_notes)
@@ -941,7 +946,300 @@ export async function generateNativeAudioCoaching(params: {
     encouragement:
       typeof parsed.encouragement === 'string' && parsed.encouragement.trim()
         ? parsed.encouragement.trim()
-        : 'Great take—keep practicing the drills above to lock in natural rhythm.',
+        : defaultEncouragement[uiLocale],
+  };
+}
+
+function summarizeWordDiffHotspots(detReport: Record<string, unknown>): string {
+  const priority = Array.isArray(detReport.priorityTokens)
+    ? (detReport.priorityTokens as Array<Record<string, unknown>>)
+    : [];
+  const diff = Array.isArray(detReport.wordDiff)
+    ? (detReport.wordDiff as Array<Record<string, unknown>>)
+    : [];
+
+  const source =
+    priority.length > 0
+      ? priority
+      : diff.filter((t) => t && (t.status === 'omitted' || t.status === 'substituted'));
+
+  const items = source.slice(0, 18).map((tok) => {
+    const status = String(tok.status || 'discrepancy');
+    const expected = String(tok.expectedWord || tok.word || '').trim();
+    const spoken = String(tok.word || '').trim();
+    if (status === 'substituted' && expected && spoken && expected !== spoken) {
+      return `${expected} -> ${spoken} (substituted)`;
+    }
+    return `${expected || spoken} (${status})`;
+  });
+
+  return items.length > 0 ? items.join('; ') : 'None (high lexical match)';
+}
+
+export async function generateNativeAudioCoaching(params: {
+  detReport: Record<string, unknown>;
+  wavBuffer: Buffer;
+  audioMimeType?: string;
+  language: 'en' | 'ja';
+  mode: 'listen_repeat' | 'simultaneous';
+  uiLocale?: UiLocale;
+}): Promise<AudioCoachingFeedback> {
+  const { detReport, wavBuffer, audioMimeType, language, mode } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
+  const ai = getAi();
+
+  const dims = (detReport.dimensions || {}) as Record<string, unknown>;
+  const metrics = (detReport.metrics || {}) as Record<string, unknown>;
+  const rawTarget = String(detReport.targetText || '');
+  const rawRecognized = String(detReport.recognizedTranscript || detReport.recognizedText || '');
+  const targetSample =
+    rawTarget.length > 2600 ? `${rawTarget.slice(0, 1600)} ... ${rawTarget.slice(-800)}` : rawTarget;
+  const recognizedSample =
+    rawRecognized.length > 2600
+      ? `${rawRecognized.slice(0, 1600)} ... ${rawRecognized.slice(-800)}`
+      : rawRecognized;
+
+  const speechRateVal = detReport.speechRateValue ?? metrics.speechRateValue ?? 0;
+  const speechRateUnit = detReport.speechRateUnit ?? metrics.speechRateUnit ?? (language === 'ja' ? 'Moras/min' : 'WPM');
+  const targetRateVal = detReport.targetRateValue ?? metrics.targetRateValue ?? 0;
+  const f0StdSt = detReport.f0StdSt ?? metrics.f0StdSt ?? 0;
+  const pauses = detReport.unplannedPauseCount ?? metrics.unplannedPauseCount ?? 0;
+
+  const prompt = [
+    'You are an expert English/Japanese shadowing pronunciation coach listening directly to the learner’s raw audio recording.',
+    'Numeric scores were already computed deterministically—DO NOT invent or contradict numeric scores. Focus purely on specific audible phonetic, mora/stress, rhythm, and intonation coaching.',
+    `Studied target language: ${language === 'ja' ? 'Japanese' : 'English'}`,
+    `Coaching feedback output language: ${describeOutputLanguage(uiLocale)}`,
+    `Mode: ${mode}`,
+    `Target text: ${targetSample}`,
+    `Recognized transcript: ${recognizedSample}`,
+    `Deterministic telemetry: overall=${detReport.overallScore}%, accuracy=${dims.contentAccuracy}%, pronunciation=${dims.pronunciation}%, fluency=${dims.fluency}%, prosody=${dims.prosody}%, speechRate=${speechRateVal} ${speechRateUnit} (target ${targetRateVal}), F0_std=${f0StdSt} ST, unplannedPauses=${pauses}.`,
+    'Instructions:',
+    `- Keep each \`phoneme_issues[].word\` as the exact target-language word from the target text and \`phoneme_or_mora\` as its phonetic/IPA/Hiragana cue.`,
+    `- Write \`observed_issue\`, \`how_to_fix\`, \`rhythm_and_intonation_notes\`, \`top_2_actionable_drills\`, and \`encouragement\` strictly in the coaching feedback output language (${uiLocale}). Keep \`severity\` strictly one of "low", "medium", or "high".`,
+    language === 'ja'
+      ? '- Inspect audible Japanese pitch accent drops (高低アクセント), long vowels (長音), geminate stops (促音 っ), flap /r/, and mora evenness.'
+      : '- Inspect audible English vowel reduction, consonant clusters, final stops, word stress, linking, and phrase-final intonation.',
+    '- Return up to 4 specific `phoneme_issues` anchored to actual words in the target text.',
+    '- Return 2–3 concise `rhythm_and_intonation_notes`.',
+    '- Return exactly 2 concrete `top_2_actionable_drills` the learner can run immediately.',
+    '- Return one warm, specific 1–2 sentence `encouragement`.',
+  ].join('\n');
+
+  const response = await withTimeout(
+    withGeminiAudioPart(wavBuffer, audioMimeType, (audioPart) =>
+      withGeminiRetry(
+        () =>
+          ai.models.generateContent({
+            model: GEMINI_HYDROGEN_MODEL,
+            contents: [
+              {
+                role: 'user',
+                parts: [audioPart, { text: prompt }],
+              },
+            ],
+            config: {
+              // NOTE: gemini-4-hydrogen uses default sampling; NEVER pass temperature/topP/topK
+              // Use MEDIUM thinking so native audio coaching stays fast and well inside proxy timeouts
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              responseMimeType: 'application/json',
+              responseSchema: AUDIO_COACHING_SCHEMA,
+            },
+          }),
+        2,
+        700
+      )
+    ),
+    60_000,
+    'Native audio coaching'
+  );
+
+  return parseCoachingResponse(response.text || '{}', uiLocale);
+}
+
+export async function generateTelemetryCoaching(params: {
+  detReport: Record<string, unknown>;
+  language: 'en' | 'ja';
+  mode: 'listen_repeat' | 'simultaneous';
+  uiLocale?: UiLocale;
+}): Promise<AudioCoachingFeedback> {
+  const { detReport, language, mode } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
+  const ai = getAi();
+
+  const dims = (detReport.dimensions || {}) as Record<string, unknown>;
+  const metrics = (detReport.metrics || {}) as Record<string, unknown>;
+  const rawTarget = String(detReport.targetText || '');
+  const rawRecognized = String(detReport.recognizedTranscript || detReport.recognizedText || '');
+  const targetSample =
+    rawTarget.length > 2400 ? `${rawTarget.slice(0, 1400)} ... ${rawTarget.slice(-800)}` : rawTarget;
+  const recognizedSample =
+    rawRecognized.length > 2400
+      ? `${rawRecognized.slice(0, 1400)} ... ${rawRecognized.slice(-800)}`
+      : rawRecognized;
+
+  const speechRateVal = detReport.speechRateValue ?? metrics.speechRateValue ?? 0;
+  const speechRateUnit = detReport.speechRateUnit ?? metrics.speechRateUnit ?? (language === 'ja' ? 'Moras/min' : 'WPM');
+  const targetRateVal = detReport.targetRateValue ?? metrics.targetRateValue ?? 0;
+  const f0StdSt = detReport.f0StdSt ?? metrics.f0StdSt ?? 0;
+  const pauses = detReport.unplannedPauseCount ?? metrics.unplannedPauseCount ?? 0;
+  const durationSec = detReport.durationSec ?? metrics.durationSec ?? 0;
+  const omittedCount = metrics.omittedCount ?? 0;
+  const substitutedCount = metrics.substitutedCount ?? 0;
+  const hotspots = summarizeWordDiffHotspots(detReport);
+
+  const prompt = [
+    'You are an expert English/Japanese shadowing coach reviewing a long shadowing session via acoustic DSP telemetry and word-by-word ASR alignment.',
+    'Numeric scores were already computed deterministically—DO NOT invent or contradict numeric scores. Base every piece of feedback strictly on the observed word-diff discrepancies and acoustic metrics below.',
+    `Studied target language: ${language === 'ja' ? 'Japanese' : 'English'}`,
+    `Coaching feedback output language: ${describeOutputLanguage(uiLocale)}`,
+    `Mode: ${mode}`,
+    `Recording duration: ${durationSec}s`,
+    `Deterministic scores: overall=${detReport.overallScore}%, accuracy=${dims.contentAccuracy}%, pronunciation=${dims.pronunciation}%, fluency=${dims.fluency}%, prosody=${dims.prosody}%.`,
+    `Acoustic DSP telemetry: speechRate=${speechRateVal} ${speechRateUnit} (target ${targetRateVal}), F0_pitch_variation=${f0StdSt} ST, unplannedPauses=${pauses}, omitted=${omittedCount}, substituted=${substitutedCount}, clipped=${Boolean(detReport.isClipped ?? metrics.isClipped)}.`,
+    `Top word-diff discrepancies: ${hotspots}`,
+    `Target transcript excerpt: ${targetSample}`,
+    `Recognized speech excerpt: ${recognizedSample}`,
+    'Instructions:',
+    `- Keep each \`phoneme_issues[].word\` as the exact target-language word from the target text and \`phoneme_or_mora\` as its phonetic/IPA/Hiragana cue.`,
+    `- Write \`observed_issue\`, \`how_to_fix\`, \`rhythm_and_intonation_notes\`, \`top_2_actionable_drills\`, and \`encouragement\` strictly in the coaching feedback output language (${uiLocale}). Keep \`severity\` strictly one of "low", "medium", or "high".`,
+    language === 'ja'
+      ? '- Anchor up to 4 `phoneme_issues` to actual omitted/substituted words above, noting their Hiragana reading, pitch accent/mora timing, long vowels (長音), or geminates (促音).'
+      : '- Anchor up to 4 `phoneme_issues` to actual omitted/substituted words above, noting IPA/stress, consonant clusters, linking, or vowel reduction.',
+    '- Return 2–3 concise `rhythm_and_intonation_notes` referencing the measured pace, pauses, and pitch variation.',
+    '- Return exactly 2 concrete `top_2_actionable_drills` tailored for this session.',
+    '- Return one warm, specific 1–2 sentence `encouragement`.',
+  ].join('\n');
+
+  const response = await withTimeout(
+    withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: GEMINI_FLASH_LITE_MODEL,
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: AUDIO_COACHING_SCHEMA,
+          },
+        }),
+      2,
+      600
+    ),
+    25_000,
+    'Telemetry shadowing coaching'
+  );
+
+  return parseCoachingResponse(response.text || '{}', uiLocale);
+}
+
+export interface TieredCoachingResult {
+  coaching: AudioCoachingFeedback;
+  modelName: string;
+  coachingSourcePrefix: string;
+  categoryLabel: string;
+  analysisMethod: string;
+  tier: 'native_audio' | 'telemetry';
+  fallbackNotice?: string;
+}
+
+export async function generateTieredShadowingCoaching(params: {
+  detReport: Record<string, unknown>;
+  audioBuffer?: Buffer | null;
+  audioMimeType?: string;
+  language: 'en' | 'ja';
+  mode: 'listen_repeat' | 'simultaneous';
+  durationSec: number;
+  uiLocale?: UiLocale;
+}): Promise<TieredCoachingResult> {
+  const { detReport, audioBuffer, audioMimeType, language, mode, durationSec } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
+  const eligibleForNativeAudio =
+    durationSec <= NATIVE_AUDIO_COACHING_MAX_SEC && Boolean(audioBuffer && audioBuffer.length > 44);
+
+  const labels: Record<
+    UiLocale,
+    { nativeCategory: string; telemetryCategory: string; fallback: (msg: string) => string }
+  > = {
+    en: {
+      nativeCategory: 'Native Audio Pronunciation',
+      telemetryCategory: 'Telemetry & Lexical Coaching',
+      fallback: (msg) =>
+        `Native audio model was busy (${msg}); generated fast telemetry coaching instead.`,
+    },
+    ja: {
+      nativeCategory: '音声直接リスニング発音指導',
+      telemetryCategory: '音響データ・語彙コーチング',
+      fallback: (msg) =>
+        `音声解析モデルが混雑していたため（${msg}）、高速な音響データ指導に切り替えました。`,
+    },
+    'zh-Hant': {
+      nativeCategory: '原生音訊發音指導',
+      telemetryCategory: '聲學指標與字詞指導',
+      fallback: (msg) =>
+        `原生音訊分析模型忙碌中（${msg}），已自動切換為快速聲學指標指導。`,
+    },
+    'zh-Hans': {
+      nativeCategory: '原生音频发音指导',
+      telemetryCategory: '声学指标与字词指导',
+      fallback: (msg) =>
+        `原生音频分析模型繁忙（${msg}），已自动切换为快速声学指标指导。`,
+    },
+  };
+  const locLabels = labels[uiLocale];
+
+  if (eligibleForNativeAudio && audioBuffer) {
+    try {
+      const coaching = await generateNativeAudioCoaching({
+        detReport,
+        wavBuffer: audioBuffer,
+        audioMimeType,
+        language,
+        mode,
+        uiLocale,
+      });
+      return {
+        coaching,
+        modelName: GEMINI_HYDROGEN_MODEL,
+        coachingSourcePrefix: 'gemini_native_audio',
+        categoryLabel: locLabels.nativeCategory,
+        analysisMethod: 'deterministic_acoustics_gemini_coaching',
+        tier: 'native_audio',
+      };
+    } catch (nativeErr) {
+      const nativeMsg =
+        nativeErr instanceof Error ? nativeErr.message : 'Native audio coaching unavailable.';
+      // Seamless automatic fallback to fast Flash Lite telemetry coaching
+      const fallbackCoaching = await generateTelemetryCoaching({
+        detReport,
+        language,
+        mode,
+        uiLocale,
+      });
+      return {
+        coaching: fallbackCoaching,
+        modelName: GEMINI_FLASH_LITE_MODEL,
+        coachingSourcePrefix: 'gemini_telemetry_fallback',
+        categoryLabel: locLabels.telemetryCategory,
+        analysisMethod: 'deterministic_acoustics_telemetry_coaching',
+        tier: 'telemetry',
+        fallbackNotice: locLabels.fallback(nativeMsg),
+      };
+    }
+  }
+
+  const coaching = await generateTelemetryCoaching({
+    detReport,
+    language,
+    mode,
+    uiLocale,
+  });
+  return {
+    coaching,
+    modelName: GEMINI_FLASH_LITE_MODEL,
+    coachingSourcePrefix: 'gemini_telemetry',
+    categoryLabel: locLabels.telemetryCategory,
+    analysisMethod: 'deterministic_acoustics_telemetry_coaching',
+    tier: 'telemetry',
   };
 }
 

@@ -15,12 +15,15 @@ import {
   DiffToken,
   LanguageCode,
   TranscriptSegment,
+  UiLocale,
   WordToken,
 } from '../types';
+import { resolveContinuousSelection } from '../utils/segmentSelection';
 import { formatTimestamp } from './YouTubePlayer';
 
 interface TranscriptReaderProps {
   language: LanguageCode;
+  locale?: UiLocale;
   segments: TranscriptSegment[];
   activeSegmentIndex: number;
   selectedSegmentIds: string[];
@@ -31,7 +34,10 @@ interface TranscriptReaderProps {
   activeDiffSegmentIds: string[];
   disabledControls?: boolean;
   onSelectSegmentToSeek: (segment: TranscriptSegment) => void;
-  onToggleSegmentSelection: (segmentId: string) => void;
+  onToggleSegmentSelection: (
+    segmentId: string,
+    options?: { shiftKey?: boolean }
+  ) => void;
   onSelectAllSegments: () => void;
   onResetToActiveSegment?: () => void;
   onToggleLoopSegment: (segment: TranscriptSegment) => void;
@@ -49,6 +55,60 @@ interface TranscriptReaderProps {
   onAddSegmentAfter: (index: number) => void;
   onDeleteSegment: (segmentId: string) => void;
 }
+
+const CONTINUOUS_SELECTION_COPY: Record<
+  UiLocale,
+  {
+    scopeLabel: string;
+    fullVideo: (count: number) => string;
+    sentenceCount: (count: number) => string;
+    continuousHint: string;
+    extendTip: string;
+    moveTip: string;
+    shrinkTip: string;
+  }
+> = {
+  en: {
+    scopeLabel: 'Practice Scope:',
+    fullVideo: (n) => `Full Video (${n} sentences)`,
+    sentenceCount: (n) => (n === 1 ? '1 sentence' : `${n} sentences`),
+    continuousHint:
+      'Continuous sentences only · Click adjacent lines or Shift+Click to span a range',
+    extendTip: 'Click to extend continuous range',
+    moveTip: 'Click to select this sentence (or Shift+Click to span range)',
+    shrinkTip: 'Click to adjust continuous range',
+  },
+  ja: {
+    scopeLabel: '練習範囲:',
+    fullVideo: (n) => `動画全体（${n}文）`,
+    sentenceCount: (n) => `${n}文`,
+    continuousHint:
+      '連続した文のみ選択可能 · 隣接行をクリック、または Shift+クリックで範囲選択',
+    extendTip: 'クリックして連続範囲を広げる',
+    moveTip: 'クリックしてこの文を選択（Shift+クリックで範囲選択）',
+    shrinkTip: 'クリックして選択範囲を調整',
+  },
+  'zh-Hant': {
+    scopeLabel: '練習範圍：',
+    fullVideo: (n) => `完整影片（${n} 句）`,
+    sentenceCount: (n) => `${n} 句`,
+    continuousHint:
+      '僅支援連續句子 · 點擊相鄰句子或按住 Shift 點擊選取範圍',
+    extendTip: '點擊以延伸連續範圍',
+    moveTip: '點擊選取此句（或按住 Shift 點擊選取連續範圍）',
+    shrinkTip: '點擊以調整連續範圍',
+  },
+  'zh-Hans': {
+    scopeLabel: '练习范围：',
+    fullVideo: (n) => `完整视频（${n} 句）`,
+    sentenceCount: (n) => `${n} 句`,
+    continuousHint:
+      '仅支持连续句子 · 点击相邻句子或按住 Shift 点击选取范围',
+    extendTip: '点击以延伸连续范围',
+    moveTip: '点击选取此句（或按住 Shift 点击选取连续范围）',
+    shrinkTip: '点击以调整连续范围',
+  },
+};
 
 function tokenizeFallback(text: string, language: LanguageCode): WordToken[] {
   if (typeof Intl !== 'undefined' && (Intl as any).Segmenter) {
@@ -78,6 +138,7 @@ function tokenizeFallback(text: string, language: LanguageCode): WordToken[] {
 
 export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
   language,
+  locale = 'en',
   segments,
   activeSegmentIndex,
   selectedSegmentIds,
@@ -100,6 +161,18 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const segmentRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const pendingShiftKeyRef = useRef(false);
+
+  const selectionCopy = CONTINUOUS_SELECTION_COPY[locale] || CONTINUOUS_SELECTION_COPY.en;
+  const continuousRange = resolveContinuousSelection(
+    segments,
+    selectedSegmentIds,
+    activeSegmentIndex
+  );
+  const selectedStartSeg =
+    continuousRange.startIndex >= 0 ? segments[continuousRange.startIndex] : null;
+  const selectedEndSeg =
+    continuousRange.endIndex >= 0 ? segments[continuousRange.endIndex] : null;
 
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
@@ -239,42 +312,51 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
         </div>
       </div>
 
-      {/* Sub-bar: Segment Range Selection */}
-      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span>
-            Practice Scope:{' '}
-            <strong className="text-slate-900">
-              {selectedSegmentIds.length === segments.length
-                ? `Full Video (${segments.length} segments)`
-                : `${selectedSegmentIds.length} of ${segments.length} selected`}
-            </strong>
-          </span>
+      {/* Sub-bar: Continuous Segment Range Selection */}
+      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 space-y-1 text-xs text-slate-600 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span>
+              {selectionCopy.scopeLabel}{' '}
+              <strong className="text-slate-900 font-mono-tabular">
+                {continuousRange.segments.length === segments.length
+                  ? selectionCopy.fullVideo(segments.length)
+                  : selectedStartSeg && selectedEndSeg
+                  ? `${formatTimestamp(selectedStartSeg.startTime)} – ${formatTimestamp(
+                      selectedEndSeg.endTime
+                    )} · ${selectionCopy.sentenceCount(continuousRange.segments.length)}`
+                  : `${selectedSegmentIds.length} / ${segments.length}`}
+              </strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {continuousRange.segments.length > 1 &&
+              continuousRange.segments.length < segments.length &&
+              onResetToActiveSegment && (
+                <button
+                  type="button"
+                  onClick={onResetToActiveSegment}
+                  disabled={disabledControls}
+                  title="Reset selection to only the currently active segment"
+                  className="text-slate-600 hover:text-slate-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  Reset to Active
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={onSelectAllSegments}
+              disabled={disabledControls}
+              className="text-sky-700 hover:text-sky-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {continuousRange.segments.length === segments.length
+                ? 'Select Active Only'
+                : 'Select All Segments'}
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          {selectedSegmentIds.length > 1 &&
-            selectedSegmentIds.length < segments.length &&
-            onResetToActiveSegment && (
-              <button
-                type="button"
-                onClick={onResetToActiveSegment}
-                disabled={disabledControls}
-                title="Reset selection to only the currently active segment"
-                className="text-slate-600 hover:text-slate-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                Reset to Active
-              </button>
-            )}
-          <button
-            type="button"
-            onClick={onSelectAllSegments}
-            disabled={disabledControls}
-            className="text-sky-700 hover:text-sky-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            {selectedSegmentIds.length === segments.length
-              ? 'Select Active Only'
-              : 'Select All Segments'}
-          </button>
+        <div className="text-[11px] text-slate-500 leading-snug">
+          {selectionCopy.continuousHint}
         </div>
       </div>
 
@@ -285,7 +367,14 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
       >
         {segments.map((segment, idx) => {
           const isActive = idx === activeSegmentIndex;
-          const isSelectedForPractice = selectedSegmentIds.includes(segment.id);
+          const isSelectedForPractice =
+            continuousRange.startIndex !== -1 &&
+            idx >= continuousRange.startIndex &&
+            idx <= continuousRange.endIndex;
+          const isAdjacentToSelection =
+            continuousRange.startIndex !== -1 &&
+            (idx === continuousRange.startIndex - 1 ||
+              idx === continuousRange.endIndex + 1);
           const isLooping = loopSegmentId === segment.id;
           const isEditingThis = editingSegmentId === segment.id;
 
@@ -298,13 +387,25 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
           const startFieldId = `seg-start-${segment.id}`;
           const endFieldId = `seg-end-${segment.id}`;
 
+          const checkboxTitle = isSelectedForPractice
+            ? selectionCopy.shrinkTip
+            : isAdjacentToSelection
+            ? selectionCopy.extendTip
+            : selectionCopy.moveTip;
+
           return (
             <div
               key={segment.id}
               ref={(el) => {
                 segmentRefs.current[idx] = el;
               }}
-              className={`p-3 sm:p-4 transition-colors min-w-0 ${
+              className={`p-3 sm:p-4 transition-colors min-w-0 border-l-4 ${
+                isSelectedForPractice
+                  ? 'border-l-[#c3bbff]'
+                  : isAdjacentToSelection
+                  ? 'border-l-transparent hover:border-l-[#c3bbff]/45'
+                  : 'border-l-transparent'
+              } ${
                 isActive
                   ? 'bg-[#332b57]'
                   : isSelectedForPractice
@@ -319,8 +420,16 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                     type="checkbox"
                     checked={isSelectedForPractice}
                     disabled={disabledControls}
-                    onChange={() => onToggleSegmentSelection(segment.id)}
-                    aria-label={`Include segment ${idx + 1} in shadowing session`}
+                    title={checkboxTitle}
+                    onClick={(e) => {
+                      pendingShiftKeyRef.current = e.shiftKey;
+                    }}
+                    onChange={() => {
+                      const shiftKey = pendingShiftKeyRef.current;
+                      pendingShiftKeyRef.current = false;
+                      onToggleSegmentSelection(segment.id, { shiftKey });
+                    }}
+                    aria-label={`Include segment ${idx + 1} in continuous shadowing range`}
                     className="rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
                   />
                   <button

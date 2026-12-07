@@ -17,10 +17,24 @@ declare global {
   }
 }
 
+export type RangeCancelReason =
+  | 'manual_pause'
+  | 'replaced'
+  | 'cancelled'
+  | 'unmount'
+  | 'error';
+
+export interface RangePlaybackOptions {
+  startSec: number;
+  endSec: number;
+  onComplete: () => void;
+  onCancel?: (reason: RangeCancelReason) => void;
+}
+
 export interface YouTubePlayerHandle {
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
-  playRange: (startSec: number, endSec: number) => void;
-  playRanges?: (ranges: Array<{ startTime: number; endTime: number }>) => void;
+  playSegmentRange: (options: RangePlaybackOptions) => number;
+  cancelSegmentRange: (opts?: { pauseVideo?: boolean; silent?: boolean }) => void;
   play: () => void;
   pause: () => void;
   getCurrentTime: () => number;
@@ -34,7 +48,6 @@ interface YouTubePlayerProps {
   isPlaying: boolean;
   playbackRate: number;
   loopSegment: { startTime: number; endTime: number } | null;
-  autoPauseAtSec: number | null;
   activeSegmentStartTime?: number;
   onTimeUpdate: (timeSec: number) => void;
   onPlayStateChange: (playing: boolean) => void;
@@ -42,9 +55,25 @@ interface YouTubePlayerProps {
   onToggleLoopSegment: () => void;
   onPrevSegment: () => void;
   onNextSegment: () => void;
-  onAutoPauseReached?: () => void;
   onVideoEnded?: () => void;
   playerRefOut: React.MutableRefObject<YouTubePlayerHandle | null>;
+}
+
+type RangeSessionPhase = 'START_THEN_SEEK' | 'SEEKING' | 'PLAYING_RANGE';
+
+interface RangePlaybackSession {
+  id: number;
+  startSec: number;
+  endSec: number;
+  phase: RangeSessionPhase;
+  armedAtMs: number;
+  lastSeekAtMs: number;
+  seekAttempts: number;
+  wasMutedBeforeStart: boolean;
+  mutedForColdStart: boolean;
+  settled: boolean;
+  onComplete: () => void;
+  onCancel?: (reason: RangeCancelReason) => void;
 }
 
 let ytApiPromise: Promise<void> | null = null;
@@ -103,7 +132,6 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   isPlaying,
   playbackRate,
   loopSegment,
-  autoPauseAtSec,
   activeSegmentStartTime,
   onTimeUpdate,
   onPlayStateChange,
@@ -111,7 +139,6 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   onToggleLoopSegment,
   onPrevSegment,
   onNextSegment,
-  onAutoPauseReached,
   onVideoEnded,
   playerRefOut,
 }) => {
@@ -128,30 +155,8 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const loopSegmentRef = useRef(loopSegment);
   loopSegmentRef.current = loopSegment;
 
-  const seekGuardRef = useRef<{
-    targetStart: number;
-    targetEnd: number;
-    armedAtMs: number;
-    hasReachedRange: boolean;
-    seekAttempts: number;
-    lastSeekAtMs: number;
-  } | null>(null);
-
-  const rangeQueueRef = useRef<Array<{ startTime: number; endTime: number }>>([]);
-  const autoPauseRef = useRef<number | null>(autoPauseAtSec);
-  const prevAutoPausePropRef = useRef<number | null>(autoPauseAtSec);
-
-  useEffect(() => {
-    if (autoPauseAtSec === prevAutoPausePropRef.current) {
-      return;
-    }
-    prevAutoPausePropRef.current = autoPauseAtSec;
-    autoPauseRef.current = autoPauseAtSec;
-    if (autoPauseAtSec === null) {
-      seekGuardRef.current = null;
-      rangeQueueRef.current = [];
-    }
-  }, [autoPauseAtSec]);
+  const sessionSeqRef = useRef<number>(0);
+  const rangeSessionRef = useRef<RangePlaybackSession | null>(null);
 
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
@@ -159,11 +164,74 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const onPlayStateChangeRef = useRef(onPlayStateChange);
   onPlayStateChangeRef.current = onPlayStateChange;
 
-  const onAutoPauseReachedRef = useRef(onAutoPauseReached);
-  onAutoPauseReachedRef.current = onAutoPauseReached;
-
   const onVideoEndedRef = useRef(onVideoEnded);
   onVideoEndedRef.current = onVideoEnded;
+
+  const restoreColdStartMute = (
+    session: RangePlaybackSession,
+    player: any
+  ) => {
+    if (!session.mutedForColdStart) return;
+    session.mutedForColdStart = false;
+    if (!session.wasMutedBeforeStart) {
+      try {
+        player?.unMute?.();
+      } catch {
+        // Ignore unMute errors if player is tearing down
+      }
+    }
+  };
+
+  const completeRangeSession = (
+    session: RangePlaybackSession,
+    player: any
+  ) => {
+    if (session.settled || rangeSessionRef.current?.id !== session.id) {
+      return;
+    }
+    session.settled = true;
+    rangeSessionRef.current = null;
+    restoreColdStartMute(session, player);
+    try {
+      player?.pauseVideo?.();
+    } catch {
+      // Ignore pause errors
+    }
+    lastReportedTimeRef.current = session.endSec;
+    onTimeUpdateRef.current(session.endSec);
+    onPlayStateChangeRef.current(false);
+    session.onComplete();
+  };
+
+  const cancelRangeSession = (
+    reason: RangeCancelReason,
+    opts?: { pauseVideo?: boolean; silent?: boolean }
+  ) => {
+    const session = rangeSessionRef.current;
+    if (!session || session.settled) {
+      if (opts?.pauseVideo) {
+        try {
+          ytPlayerRef.current?.pauseVideo?.();
+        } catch {
+          // Ignore
+        }
+      }
+      return;
+    }
+    session.settled = true;
+    rangeSessionRef.current = null;
+    restoreColdStartMute(session, ytPlayerRef.current);
+    if (opts?.pauseVideo) {
+      try {
+        ytPlayerRef.current?.pauseVideo?.();
+      } catch {
+        // Ignore
+      }
+    }
+    if (!opts?.silent) {
+      session.onCancel?.(reason);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -179,6 +247,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
           typeof ytPlayerRef.current.loadVideoById === 'function'
         ) {
           if (loadedVideoIdRef.current !== videoId) {
+            cancelRangeSession('replaced', { pauseVideo: false, silent: true });
             loadedVideoIdRef.current = videoId;
             ytPlayerRef.current.cueVideoById(videoId);
           }
@@ -206,64 +275,108 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
               onPlaybackRateChange(event.target.getPlaybackRate?.() ?? 1);
               playerRefOut.current = {
                 seekTo: (seconds: number, allowSeekAhead = true) => {
+                  cancelRangeSession('cancelled', { pauseVideo: false });
                   if (ytPlayerRef.current?.seekTo) {
                     ytPlayerRef.current.seekTo(seconds, allowSeekAhead);
                     lastReportedTimeRef.current = seconds;
                     onTimeUpdateRef.current(seconds);
                   }
                 },
-                playRange: (startSec: number, endSec: number) => {
-                  rangeQueueRef.current = [];
-                  autoPauseRef.current = endSec;
-                  const now = Date.now();
-                  seekGuardRef.current = {
-                    targetStart: startSec,
-                    targetEnd: endSec,
-                    armedAtMs: now,
-                    hasReachedRange: false,
-                    seekAttempts: 1,
-                    lastSeekAtMs: now,
-                  };
-                  if (ytPlayerRef.current?.seekTo) {
-                    ytPlayerRef.current.seekTo(startSec, true);
-                    lastReportedTimeRef.current = startSec;
-                    onTimeUpdateRef.current(startSec);
+                playSegmentRange: (options: RangePlaybackOptions): number => {
+                  const player = ytPlayerRef.current;
+                  cancelRangeSession('replaced', { pauseVideo: false, silent: true });
+
+                  if (!player || typeof player.playVideo !== 'function') {
+                    options.onCancel?.('error');
+                    return 0;
                   }
-                  ytPlayerRef.current?.playVideo?.();
-                },
-                playRanges: (ranges: Array<{ startTime: number; endTime: number }>) => {
-                  const valid = ranges.filter(
-                    (r) =>
-                      Number.isFinite(r.startTime) &&
-                      Number.isFinite(r.endTime) &&
-                      r.endTime > r.startTime + 0.05
+
+                  const rawDuration =
+                    typeof player.getDuration === 'function'
+                      ? Number(player.getDuration())
+                      : 0;
+                  let safeStart = Math.max(
+                    0,
+                    Number.isFinite(options.startSec) ? options.startSec : 0
                   );
-                  if (valid.length === 0) return;
-                  const [first, ...rest] = valid;
-                  rangeQueueRef.current = rest;
-                  autoPauseRef.current = first.endTime;
-                  const now = Date.now();
-                  seekGuardRef.current = {
-                    targetStart: first.startTime,
-                    targetEnd: first.endTime,
-                    armedAtMs: now,
-                    hasReachedRange: false,
-                    seekAttempts: 1,
-                    lastSeekAtMs: now,
-                  };
-                  if (ytPlayerRef.current?.seekTo) {
-                    ytPlayerRef.current.seekTo(first.startTime, true);
-                    lastReportedTimeRef.current = first.startTime;
-                    onTimeUpdateRef.current(first.startTime);
+                  if (rawDuration > 1 && safeStart >= rawDuration - 0.15) {
+                    safeStart = Math.max(0, rawDuration - 1);
                   }
-                  ytPlayerRef.current?.playVideo?.();
+                  const safeEnd = Math.max(
+                    safeStart + 0.35,
+                    Number.isFinite(options.endSec) ? options.endSec : safeStart + 1
+                  );
+
+                  const sessionId = ++sessionSeqRef.current;
+                  const now = Date.now();
+                  const YTState = window.YT?.PlayerState;
+                  const state = player.getPlayerState?.();
+                  const isColdStart =
+                    safeStart > 0.35 &&
+                    (state === undefined ||
+                      state === null ||
+                      state === -1 ||
+                      state === YTState?.UNSTARTED ||
+                      state === YTState?.CUED ||
+                      state === YTState?.ENDED);
+
+                  if (isColdStart) {
+                    const wasMuted = Boolean(player.isMuted?.());
+                    if (!wasMuted) {
+                      try {
+                        player.mute?.();
+                      } catch {
+                        // Ignore mute errors
+                      }
+                    }
+                    rangeSessionRef.current = {
+                      id: sessionId,
+                      startSec: safeStart,
+                      endSec: safeEnd,
+                      phase: 'START_THEN_SEEK',
+                      armedAtMs: now,
+                      lastSeekAtMs: 0,
+                      seekAttempts: 0,
+                      wasMutedBeforeStart: wasMuted,
+                      mutedForColdStart: !wasMuted,
+                      settled: false,
+                      onComplete: options.onComplete,
+                      onCancel: options.onCancel,
+                    };
+                    lastReportedTimeRef.current = safeStart;
+                    onTimeUpdateRef.current(safeStart);
+                    player.playVideo();
+                  } else {
+                    rangeSessionRef.current = {
+                      id: sessionId,
+                      startSec: safeStart,
+                      endSec: safeEnd,
+                      phase: 'SEEKING',
+                      armedAtMs: now,
+                      lastSeekAtMs: now,
+                      seekAttempts: 1,
+                      wasMutedBeforeStart: Boolean(player.isMuted?.()),
+                      mutedForColdStart: false,
+                      settled: false,
+                      onComplete: options.onComplete,
+                      onCancel: options.onCancel,
+                    };
+                    lastReportedTimeRef.current = safeStart;
+                    onTimeUpdateRef.current(safeStart);
+                    player.seekTo?.(safeStart, true);
+                    player.playVideo();
+                  }
+
+                  return sessionId;
+                },
+                cancelSegmentRange: (opts?: { pauseVideo?: boolean; silent?: boolean }) => {
+                  cancelRangeSession('cancelled', opts);
                 },
                 play: () => {
                   ytPlayerRef.current?.playVideo?.();
                 },
                 pause: () => {
-                  seekGuardRef.current = null;
-                  rangeQueueRef.current = [];
+                  cancelRangeSession('cancelled', { pauseVideo: false });
                   ytPlayerRef.current?.pauseVideo?.();
                 },
                 getCurrentTime: () => {
@@ -284,42 +397,82 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
               if (!isMounted) return;
               const YTState = window.YT?.PlayerState;
               if (!YTState) return;
+
               if (event.data === YTState.CUED || event.data === YTState.PLAYING) {
                 setRates(event.target.getAvailablePlaybackRates?.() ?? [1]);
                 onPlaybackRateChange(event.target.getPlaybackRate?.() ?? 1);
               }
+
+              const session = rangeSessionRef.current;
+
+              if (event.data === YTState.BUFFERING) {
+                if (session && !session.settled && session.phase === 'START_THEN_SEEK') {
+                  session.phase = 'SEEKING';
+                  session.seekAttempts = 1;
+                  session.lastSeekAtMs = Date.now();
+                  event.target.seekTo?.(session.startSec, true);
+                }
+                return;
+              }
+
               if (event.data === YTState.PLAYING) {
-                // Re-enforce seek if YouTube ignored pre-play seekTo on a CUED/UNSTARTED player
-                const guard = seekGuardRef.current;
-                if (guard && !guard.hasReachedRange && typeof event.target?.getCurrentTime === 'function') {
-                  const cur = event.target.getCurrentTime();
-                  if (
-                    typeof cur === 'number' &&
-                    !Number.isNaN(cur) &&
-                    (cur < guard.targetStart - 1.2 || cur > guard.targetEnd - 0.12) &&
-                    guard.seekAttempts < 4 &&
-                    Date.now() - guard.lastSeekAtMs >= 300
+                if (session && !session.settled) {
+                  if (session.phase === 'START_THEN_SEEK') {
+                    session.phase = 'SEEKING';
+                    session.seekAttempts = 1;
+                    session.lastSeekAtMs = Date.now();
+                    event.target.seekTo?.(session.startSec, true);
+                  } else if (
+                    session.phase === 'SEEKING' &&
+                    typeof event.target?.getCurrentTime === 'function'
                   ) {
-                    guard.seekAttempts += 1;
-                    guard.lastSeekAtMs = Date.now();
-                    event.target.seekTo?.(guard.targetStart, true);
+                    const cur = event.target.getCurrentTime();
+                    if (typeof cur === 'number' && !Number.isNaN(cur)) {
+                      if (
+                        cur >= session.startSec - 1.25 &&
+                        cur <= session.endSec - 0.06
+                      ) {
+                        restoreColdStartMute(session, event.target);
+                        session.phase = 'PLAYING_RANGE';
+                      } else if (
+                        (cur < session.startSec - 1.25 || cur >= session.endSec - 0.06) &&
+                        session.seekAttempts < 3 &&
+                        Date.now() - session.lastSeekAtMs >= 500
+                      ) {
+                        session.seekAttempts += 1;
+                        session.lastSeekAtMs = Date.now();
+                        event.target.seekTo?.(session.startSec, true);
+                      }
+                    }
                   }
                 }
                 onPlayStateChangeRef.current(true);
               } else if (event.data === YTState.ENDED) {
+                if (session && !session.settled) {
+                  completeRangeSession(session, event.target);
+                  return;
+                }
                 onPlayStateChangeRef.current(false);
                 if (onVideoEndedRef.current) {
                   onVideoEndedRef.current();
                 }
-              } else if (
-                event.data === YTState.PAUSED ||
-                event.data === YTState.CUED
-              ) {
+              } else if (event.data === YTState.PAUSED) {
+                if (session && !session.settled && session.phase === 'PLAYING_RANGE') {
+                  const cur = event.target?.getCurrentTime?.();
+                  if (typeof cur === 'number' && cur >= session.endSec - 0.25) {
+                    completeRangeSession(session, event.target);
+                    return;
+                  }
+                  cancelRangeSession('manual_pause', { pauseVideo: false });
+                }
+                onPlayStateChangeRef.current(false);
+              } else if (event.data === YTState.CUED) {
                 onPlayStateChangeRef.current(false);
               }
             },
             onError: () => {
               if (!isMounted) return;
+              cancelRangeSession('error', { pauseVideo: false });
               setPlayerError(
                 'This YouTube video restricts embedded playback or is unavailable. You can still use the interactive transcript, dictionary, and shadowing recorder below.'
               );
@@ -336,7 +489,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
 
     return () => {
       isMounted = false;
-      seekGuardRef.current = null;
+      cancelRangeSession('unmount', { pauseVideo: false, silent: true });
       playerRefOut.current = null;
       if (ytPlayerRef.current && typeof ytPlayerRef.current.destroy === 'function') {
         try {
@@ -354,73 +507,107 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
     const interval = window.setInterval(() => {
       const player = ytPlayerRef.current;
       if (!player || typeof player.getCurrentTime !== 'function') return;
+      const YTState = window.YT?.PlayerState;
       const state = player.getPlayerState?.();
-      if (state === window.YT?.PlayerState?.PLAYING) {
-        const t = player.getCurrentTime();
-        if (typeof t === 'number' && !Number.isNaN(t)) {
-          const guard = seekGuardRef.current;
-          if (guard && !guard.hasReachedRange) {
-            const now = Date.now();
-            const inRange =
-              t >= guard.targetStart - 1.5 && t <= guard.targetEnd - 0.12;
-            const settledTimeout = now - guard.armedAtMs > 2800;
+      const session = rangeSessionRef.current;
 
-            if (inRange) {
-              guard.hasReachedRange = true;
-            } else if (
-              (t < guard.targetStart - 1.2 || t > guard.targetEnd - 0.12) &&
-              guard.seekAttempts < 4 &&
-              now - guard.lastSeekAtMs >= 450
-            ) {
-              // Retry seek in BOTH directions (before targetStart OR past targetEnd)
-              guard.seekAttempts += 1;
-              guard.lastSeekAtMs = now;
-              player.seekTo(guard.targetStart, true);
-              return;
-            } else if (settledTimeout && t >= guard.targetStart - 1.5) {
-              // Escape hatch: never deadlock auto-pause if playback already reached or passed targetEnd
-              guard.hasReachedRange = true;
-            } else {
-              return;
+      // Active Listen & Repeat range session state machine
+      if (session && !session.settled) {
+        const now = Date.now();
+        if (state === YTState?.ENDED) {
+          completeRangeSession(session, player);
+          return;
+        }
+
+        if (session.phase === 'START_THEN_SEEK') {
+          if (state === YTState?.PLAYING || state === YTState?.BUFFERING) {
+            session.phase = 'SEEKING';
+            session.seekAttempts = 1;
+            session.lastSeekAtMs = now;
+            player.seekTo?.(session.startSec, true);
+          } else if (now - session.armedAtMs > 1200) {
+            session.phase = 'SEEKING';
+            session.seekAttempts = 1;
+            session.lastSeekAtMs = now;
+            player.seekTo?.(session.startSec, true);
+            player.playVideo?.();
+          }
+          return;
+        }
+
+        if (state !== YTState?.PLAYING) {
+          return;
+        }
+
+        const t = player.getCurrentTime();
+        if (typeof t !== 'number' || Number.isNaN(t)) return;
+
+        if (session.phase === 'SEEKING') {
+          const landedInRange =
+            t >= session.startSec - 1.25 && t <= session.endSec - 0.06;
+
+          if (landedInRange) {
+            restoreColdStartMute(session, player);
+            session.phase = 'PLAYING_RANGE';
+            if (Math.abs(t - lastReportedTimeRef.current) >= 0.12) {
+              lastReportedTimeRef.current = t;
+              onTimeUpdateRef.current(t);
             }
+            return;
           }
 
-          if (Math.abs(t - lastReportedTimeRef.current) >= 0.16) {
+          if (t >= session.endSec - 0.06) {
+            // Playhead may still be reporting stale pre-seek time from an earlier take
+            if (now - session.armedAtMs < 2000) {
+              if (session.seekAttempts < 3 && now - session.lastSeekAtMs >= 750) {
+                session.seekAttempts += 1;
+                session.lastSeekAtMs = now;
+                player.seekTo?.(session.startSec, true);
+              }
+              return;
+            }
+            restoreColdStartMute(session, player);
+            completeRangeSession(session, player);
+            return;
+          }
+
+          // t < session.startSec - 1.25 (e.g., YouTube started near 00:00 or snapped to earlier keyframe)
+          if (session.seekAttempts < 3 && now - session.lastSeekAtMs >= 850) {
+            session.seekAttempts += 1;
+            session.lastSeekAtMs = now;
+            player.seekTo?.(session.startSec, true);
+            return;
+          }
+
+          // Anti-deadlock guarantee: never block auto-pause past 2.6s
+          if (now - session.armedAtMs >= 2600) {
+            restoreColdStartMute(session, player);
+            session.phase = 'PLAYING_RANGE';
             lastReportedTimeRef.current = t;
             onTimeUpdateRef.current(t);
           }
+          return;
+        }
 
-          if (
-            autoPauseRef.current !== null &&
-            t >= autoPauseRef.current - 0.08
-          ) {
-            // If additional non-contiguous ranges are queued, advance cleanly to the next block
-            if (rangeQueueRef.current.length > 0) {
-              const nextRange = rangeQueueRef.current.shift()!;
-              const now = Date.now();
-              autoPauseRef.current = nextRange.endTime;
-              seekGuardRef.current = {
-                targetStart: nextRange.startTime,
-                targetEnd: nextRange.endTime,
-                armedAtMs: now,
-                hasReachedRange: false,
-                seekAttempts: 1,
-                lastSeekAtMs: now,
-              };
-              player.seekTo(nextRange.startTime, true);
-              lastReportedTimeRef.current = nextRange.startTime;
-              onTimeUpdateRef.current(nextRange.startTime);
-              return;
-            }
+        // PLAYING_RANGE
+        if (Math.abs(t - lastReportedTimeRef.current) >= 0.12) {
+          lastReportedTimeRef.current = t;
+          onTimeUpdateRef.current(t);
+        }
 
-            autoPauseRef.current = null;
-            seekGuardRef.current = null;
-            player.pauseVideo();
-            onPlayStateChangeRef.current(false);
-            if (onAutoPauseReachedRef.current) {
-              onAutoPauseReachedRef.current();
-            }
-            return;
+        if (t >= session.endSec - 0.06) {
+          completeRangeSession(session, player);
+        }
+        return;
+      }
+
+      // Standard playback / Simultaneous / Loop mode
+      if (state === YTState?.PLAYING) {
+        const t = player.getCurrentTime();
+        if (typeof t === 'number' && !Number.isNaN(t)) {
+          if (Math.abs(t - lastReportedTimeRef.current) >= 0.14) {
+            lastReportedTimeRef.current = t;
+            onTimeUpdateRef.current(t);
           }
 
           if (
@@ -433,7 +620,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
           }
         }
       }
-    }, 80);
+    }, 50);
 
     return () => window.clearInterval(interval);
   }, [isReady]);
@@ -441,11 +628,10 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const handleTogglePlay = () => {
     const player = ytPlayerRef.current;
     if (!player || !isReady) return;
-    seekGuardRef.current = null;
+    cancelRangeSession('cancelled', { pauseVideo: false });
     if (isPlaying) {
       player.pauseVideo();
     } else {
-      autoPauseRef.current = null;
       player.playVideo();
     }
   };
@@ -453,6 +639,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const handleReplaySegment = () => {
     const player = ytPlayerRef.current;
     if (!player || !isReady) return;
+    cancelRangeSession('cancelled', { pauseVideo: false });
     const targetTime = loopSegment
       ? loopSegment.startTime
       : typeof activeSegmentStartTime === 'number'

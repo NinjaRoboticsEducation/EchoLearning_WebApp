@@ -37,6 +37,21 @@ export interface AudioPhonemeIssue {
   severity: 'low' | 'medium' | 'high';
 }
 
+export type UiLocale = 'en' | 'ja' | 'zh-Hant' | 'zh-Hans';
+
+export function normalizeUiLocale(raw?: unknown): UiLocale {
+  if (typeof raw !== 'string') return 'en';
+  const v = raw.trim();
+  if (v === 'ja' || v.toLowerCase().startsWith('ja')) return 'ja';
+  if (v === 'zh-Hant' || v === 'zh-TW' || v === 'zh-HK' || v.toLowerCase() === 'zh-hant') {
+    return 'zh-Hant';
+  }
+  if (v === 'zh-Hans' || v === 'zh-CN' || v === 'zh-SG' || v.toLowerCase() === 'zh-hans') {
+    return 'zh-Hans';
+  }
+  return 'en';
+}
+
 export interface AudioCoachingFeedback {
   phoneme_issues: AudioPhonemeIssue[];
   rhythm_and_intonation_notes: string[];
@@ -431,7 +446,8 @@ function levenshtein(a: string, b: string): number {
 export function computeDeterministicWordDiff(
   targetText: string,
   recognizedText: string,
-  language: string
+  language: string,
+  uiLocale: UiLocale = 'en'
 ) {
   const tRaw = splitTokensForAlignment(targetText, language);
   const sRaw = splitTokensForAlignment(cleanAsrRepetitions(recognizedText), language);
@@ -591,13 +607,19 @@ export function computeDeterministicWordDiff(
       const isFunc = language === 'ja' ? JA_PARTICLES.has(norm) : EN_FUNCTION_WORDS.has(norm);
       totalWeight += isFunc ? 0.5 : 1.0;
       omittedCount += 1;
+      const omittedText: Record<UiLocale, string> = {
+        en: `Omitted '${word}' from the target script.`,
+        ja: `お手本の「${word}」が抜けています。`,
+        'zh-Hant': `漏唸了原文中的「${word}」。`,
+        'zh-Hans': `漏读了原文中的「${word}」。`,
+      };
       const entry = {
         word,
         expectedWord: word,
         status: 'omitted',
         isContentWord: !isFunc,
         index: item.ti,
-        explanation: `Omitted '${word}' from the target script.`,
+        explanation: omittedText[uiLocale],
       };
       wordDiff.push(entry);
       wordAnalysis.push({ word, expectedWord: word, status: 'missing' });
@@ -616,14 +638,27 @@ export function computeDeterministicWordDiff(
         nextTargetNorm.startsWith(spokenNorm)
       ) {
         repairCount += 1;
+        const targetWord = tRaw[nextOp.ti!];
+        const repairText: Record<UiLocale, string> = {
+          en: `Natural self-repair before '${targetWord}'.`,
+          ja: `「${targetWord}」の直前の自然な言い直しです。`,
+          'zh-Hant': `在「${targetWord}」前的自然自我修正（不扣分）。`,
+          'zh-Hans': `在「${targetWord}」前的自然自我修正（不扣分）。`,
+        };
         wordDiff.push({
           word: spoken,
           status: 'self_repair',
-          explanation: `Natural self-repair before '${tRaw[nextOp.ti!]}'.`,
+          explanation: repairText[uiLocale],
         });
       } else {
         insertedCount += 1;
-        wordDiff.push({ word: spoken, status: 'added', explanation: `Extra word '${spoken}'.` });
+        const extraText: Record<UiLocale, string> = {
+          en: `Extra word '${spoken}'.`,
+          ja: `余分な語「${spoken}」が含まれています。`,
+          'zh-Hant': `多唸了「${spoken}」。`,
+          'zh-Hans': `多读了「${spoken}」。`,
+        };
+        wordDiff.push({ word: spoken, status: 'added', explanation: extraText[uiLocale] });
       }
     } else if (item.op === 'sub' && item.ti !== undefined && item.si !== undefined) {
       const expected = tRaw[item.ti];
@@ -641,22 +676,34 @@ export function computeDeterministicWordDiff(
       if (sim >= 0.65) {
         uncertainCount += 1;
         matchedWeight += weight * 0.7;
+        const closeText: Record<UiLocale, string> = {
+          en: `Close match ('${spoken}' vs '${expected}'); check crisp articulation.`,
+          ja: `近い発音（「${spoken}」と「${expected}」）。語尾や子音をはっきり発音しましょう。`,
+          'zh-Hant': `發音相近（「${spoken}」與「${expected}」），可再確認字音清晰度。`,
+          'zh-Hans': `发音相近（「${spoken}」与「${expected}」），可再确认字音清晰度。`,
+        };
         wordDiff.push({
           word: spoken,
           expectedWord: expected,
           status: 'stt_uncertain',
-          explanation: `Close match ('${spoken}' vs '${expected}'); check crisp articulation.`,
+          explanation: closeText[uiLocale],
         });
         wordAnalysis.push({ word: spoken, expectedWord: expected, status: 'uncertain' });
       } else {
         substitutedCount += 1;
+        const subText: Record<UiLocale, string> = {
+          en: `Heard '${spoken}' instead of '${expected}'.`,
+          ja: `「${expected}」の箇所が「${spoken}」と認識されました。`,
+          'zh-Hant': `原本應為「${expected}」，辨識為「${spoken}」。`,
+          'zh-Hans': `原本应为「${expected}」，识别为「${spoken}」。`,
+        };
         const entry = {
           word: spoken,
           expectedWord: expected,
           status: 'substituted',
           isContentWord: !isFunc,
           index: item.ti,
-          explanation: `Heard '${spoken}' instead of '${expected}'.`,
+          explanation: subText[uiLocale],
         };
         wordDiff.push(entry);
         wordAnalysis.push({ word: spoken, expectedWord: expected, status: 'substituted' });
@@ -696,6 +743,7 @@ export function evaluateAcousticsAndAlignment(params: {
   acoustics: WavAcoustics;
   mode?: 'listen_repeat' | 'simultaneous';
   simulatedTake?: boolean;
+  uiLocale?: UiLocale;
 }): Record<string, unknown> {
   const {
     targetText,
@@ -704,10 +752,63 @@ export function evaluateAcousticsAndAlignment(params: {
     mode = 'listen_repeat',
     simulatedTake = false,
   } = params;
+  const uiLocale = normalizeUiLocale(params.uiLocale);
   const cleanSpoken = cleanAsrRepetitions(params.recognizedText || '');
   const effDur = Math.max(0.1, params.durationSec || acoustics.durationSec || 0.1);
   const effTargetDur = Math.max(0.5, params.targetDurationSec || effDur);
   const minDur = getMinDurationSec(targetText, language);
+
+  const hardGateCopy: Record<
+    UiLocale,
+    {
+      checkMic: string;
+      invalidAudio: string;
+      silentRecording: string;
+      tooShort: (sec: string) => string;
+      noSpeech: string;
+      hallucination: string;
+    }
+  > = {
+    en: {
+      checkMic: 'Check microphone input level and speak the full target sentence clearly.',
+      invalidAudio: 'Recorded audio could not be decoded as valid 16-bit mono WAV.',
+      silentRecording:
+        'No clear speech detected in the recording (audio was silent or below microphone threshold).',
+      tooShort: (sec) =>
+        `Recording was too short (${sec}s). Speak the full target phrase and try again.`,
+      noSpeech:
+        'No recognizable speech transcript was captured. Try speaking closer to the microphone.',
+      hallucination:
+        'Background noise triggered a non-target ASR artifact. Please retry in a quieter spot.',
+    },
+    ja: {
+      checkMic: 'マイクの入力レベルを確認し、お手本の文を最後まで明瞭に発音してください。',
+      invalidAudio: '録音データを正常な音声形式としてデコードできませんでした。',
+      silentRecording: '録音から明瞭な音声が検出されませんでした（無音またはマイク音量が低すぎます）。',
+      tooShort: (sec) =>
+        `録音が短すぎます（${sec}秒）。お手本のフレーズを最後まで発話してからお試しください。`,
+      noSpeech: '認識できる発話内容が取得できませんでした。マイクに近づいてもう一度お試しください。',
+      hallucination:
+        '周囲の雑音により無関係な音声認識ノイズが発生しました。静かな環境で再度お試しください。',
+    },
+    'zh-Hant': {
+      checkMic: '請確認麥克風收音音量，並清楚唸完目標句子。',
+      invalidAudio: '錄音檔案無法正常解碼為有效的音訊格式，請重新錄製。',
+      silentRecording: '錄音中未偵測到清晰人聲（音訊過靜或低於麥克風收音門檻）。',
+      tooShort: (sec) => `錄音時間過短（${sec} 秒）。請完整唸完目標句後再試一次。`,
+      noSpeech: '未擷取到可辨識的語音內容，請靠近麥克風重新朗讀。',
+      hallucination: '背景噪音觸發了非目標語音雜訊，請在較安靜的環境重新錄製。',
+    },
+    'zh-Hans': {
+      checkMic: '请确认麦克风收音音量，并清楚读完目标句子。',
+      invalidAudio: '录音文件无法正常解码为有效的音频格式，请重新录制。',
+      silentRecording: '录音中未检测到清晰人声（音频过静或低于麦克风收音阈值）。',
+      tooShort: (sec) => `录音时间过短（${sec} 秒）。请完整读完目标句后再试一次。`,
+      noSpeech: '未捕获到可识别的语音内容，请靠近麦克风重新朗读。',
+      hallucination: '背景噪音触发了非目标语音杂音，请在较安静的环境中重新录制。',
+    },
+  };
+  const hg = hardGateCopy[uiLocale];
 
   // Hard Validation Gates (0-score fast fail, Gemini coaching bypassed)
   const buildHardGateReport = (reason: string, status: string) => {
@@ -715,6 +816,7 @@ export function evaluateAcousticsAndAlignment(params: {
     return {
       assessmentStatus: status,
       hardGateTriggered: true,
+      uiLocale,
       isValidWav: acoustics.isValidWav,
       isSilent: acoustics.isSilent,
       overallScore: 0,
@@ -759,41 +861,29 @@ export function evaluateAcousticsAndAlignment(params: {
       feedback: reason,
       pronunciationFeedback: [],
       intonationTips: [reason],
-      improvementSuggestions: ['Check microphone input level and speak the full target sentence clearly.'],
-      actionableImprovements: ['Check microphone input level and speak the full target sentence clearly.'],
+      improvementSuggestions: [hg.checkMic],
+      actionableImprovements: [hg.checkMic],
       coachingSource: 'hard_gate',
     };
   };
 
   if (!simulatedTake) {
     if (!acoustics.isValidWav) {
-      return buildHardGateReport(
-        acoustics.error || 'Recorded audio could not be decoded as valid 16-bit mono WAV.',
-        'invalid_audio'
-      );
+      return buildHardGateReport(acoustics.error || hg.invalidAudio, 'invalid_audio');
     }
     if (acoustics.isSilent) {
-      return buildHardGateReport(
-        'No clear speech detected in the recording (audio was silent or below microphone threshold).',
-        'silent_recording'
-      );
+      return buildHardGateReport(hg.silentRecording, 'silent_recording');
     }
     if (effDur < minDur) {
-      return buildHardGateReport(
-        `Recording was too short (${effDur.toFixed(1)}s). Speak the full target phrase and try again.`,
-        'too_short'
-      );
+      return buildHardGateReport(hg.tooShort(effDur.toFixed(1)), 'too_short');
     }
   }
 
   if (!cleanSpoken) {
-    return buildHardGateReport(
-      'No recognizable speech transcript was captured. Try speaking closer to the microphone.',
-      'no_speech_detected'
-    );
+    return buildHardGateReport(hg.noSpeech, 'no_speech_detected');
   }
 
-  const diff = computeDeterministicWordDiff(targetText, cleanSpoken, language);
+  const diff = computeDeterministicWordDiff(targetText, cleanSpoken, language, uiLocale);
 
   // Hallucination filter: known boilerplate phrase with 0% overlap with target
   const normSpokenLower = cleanSpoken.toLowerCase().replace(/[!.?,。！？]/g, '').trim();
@@ -801,10 +891,7 @@ export function evaluateAcousticsAndAlignment(params: {
     ASR_BOH_PHRASES.has(normSpokenLower) &&
     diff.contentAccuracyEstimate === 0
   ) {
-    return buildHardGateReport(
-      'Background noise triggered a non-target ASR artifact. Please retry in a quieter spot.',
-      'hallucination_filtered'
-    );
+    return buildHardGateReport(hg.hallucination, 'hallucination_filtered');
   }
 
   // Pillar 1: Content Accuracy
@@ -872,6 +959,121 @@ export function evaluateAcousticsAndAlignment(params: {
     ).toFixed(1)
   );
 
+  const baselineCopy: Record<
+    UiLocale,
+    {
+      category: string;
+      discrepancy: (w: string) => string;
+      phraseBuildTip: (w: string) => string;
+      narrowPitch: (stVal: string) => string;
+      mirrorContour: string;
+      unplannedPauses: (n: number) => string;
+      clippedMic: string;
+      drillFocus: (focus: string) => string;
+      fluencyTip: string;
+      prosodyTip: string;
+      greatTake: string;
+      summary: (
+        overall: string,
+        acc: string,
+        pron: string,
+        flu: string,
+        pros: string,
+        rate: string,
+        target: string,
+        rateUnit: string
+      ) => string;
+      encHigh: string;
+      encStd: string;
+    }
+  > = {
+    en: {
+      category: 'Articulation & Lexical Accuracy',
+      discrepancy: (w) => `Discrepancy on '${w}'.`,
+      phraseBuildTip: (w) =>
+        `1-1-1 Phrase-Build drill: say '${w}' 1x clearly, then the surrounding 3-word phrase 1x, then the full sentence 1x.`,
+      narrowPitch: (stVal) =>
+        `Pitch variation was narrow (${stVal} ST); lean into stressed syllables and phrase-final pitch movement.`,
+      mirrorContour: 'Mirror the speaker’s phrase-final rise/fall contour and stressed vowel peaks.',
+      unplannedPauses: (n) =>
+        `Detected ${n} unplanned mid-clause pauses (>=250ms); link words smoothly across each clause.`,
+      clippedMic: 'Microphone clipping detected; step back slightly for cleaner acoustic capture.',
+      drillFocus: (focus) =>
+        `Run a 1-1-1 Phrase-Build drill on ${focus}: 1x word, 1x short phrase, 1x full sentence.`,
+      fluencyTip: 'Shadow one short clause at a time to eliminate mid-clause hesitations.',
+      prosodyTip: 'Listen closely with headphones and exaggerate the speaker’s pitch movement.',
+      greatTake: 'Great clarity and rhythm—try shadowing the next segment continuously at 1.0x speed.',
+      summary: (overall, acc, pron, flu, pros, rate, target, rateUnit) =>
+        `Measured ${overall}% overall: ${acc}% accuracy, ${pron}% pronunciation, ${flu}% fluency, ${pros}% prosody. Speech rate was ${rate} ${rateUnit} (target ${target} ${rateUnit}).`,
+      encHigh: 'Strong shadowing take! Keep refining rhythm and phrase-final pitch contours.',
+      encStd: 'Solid effort—focus on the top two drills below and try another take right away.',
+    },
+    ja: {
+      category: '発音・語彙の正確さ',
+      discrepancy: (w) => `「${w}」にズレが見られました。`,
+      phraseBuildTip: (w) =>
+        `1-1-1フレーズ練習：「${w}」を単体で1回、前後の短いフレーズで1回、最後に文全体を通して1回発音しましょう。`,
+      narrowPitch: (stVal) =>
+        `音程の変化幅がやや平坦です（${stVal} ST）。アクセントの核や文末の抑揚を意識しましょう。`,
+      mirrorContour: '話者の文末の上昇・下降イントネーションと強勢母音のピークをなぞりましょう。',
+      unplannedPauses: (n) =>
+        `文の途中で意図しない停止（250ms以上）が${n}回検出されました。フレーズ単位で滑らかにつなげましょう。`,
+      clippedMic: 'マイク入力の音割れが検出されました。マイクから少し離れて録音してください。',
+      drillFocus: (focus) =>
+        `${focus} を対象に1-1-1フレーズ練習（単語1回 → 短い塊1回 → 文全体1回）を行いましょう。`,
+      fluencyTip: '短い節ごとに区切ってシャドーイングし、途中の言い淀みを減らしましょう。',
+      prosodyTip: 'イヤホンで細部まで聴き、話者の抑揚をやや大げさに真似してみてください。',
+      greatTake: '明瞭さとリズムが非常に良好です。次のセグメントも1.0倍速で続けてみましょう。',
+      summary: (overall, acc, pron, flu, pros, rate, target, rateUnit) =>
+        `総合スコア ${overall}%（正確さ ${acc}%・発音 ${pron}%・流暢さ ${flu}%・韻律 ${pros}%）。発話速度は ${rate} ${rateUnit}（お手本 ${target} ${rateUnit}）。`,
+      encHigh: '素晴らしいシャドーイングです！リズムと文末の抑揚をさらに磨きましょう。',
+      encStd: '良い取り組みです。下の2つの重点ドリルを意識して、もう1回試してみましょう。',
+    },
+    'zh-Hant': {
+      category: '發音與字詞準確度',
+      discrepancy: (w) => `「${w}」的唸法與原文有落差。`,
+      phraseBuildTip: (w) =>
+        `1-1-1 短語建構練習：先清楚單唸「${w}」1 次，再連同前後 2–3 個詞唸 1 次，最後流暢唸完整句 1 次。`,
+      narrowPitch: (stVal) =>
+        `音高起伏偏平（${stVal} ST），建議加重重音音節並加強句尾語調變化。`,
+      mirrorContour: '模仿原講者在句尾的升降語調，並拉開重音母音的音高對比。',
+      unplannedPauses: (n) =>
+        `偵測到 ${n} 次非預期句中停頓（>=250ms），試著以意群為單位流暢連音。`,
+      clippedMic: '偵測到麥克風爆音（削波），建議稍微遠離麥克風以獲得更清晰的聲學分析。',
+      drillFocus: (focus) =>
+        `針對 ${focus} 進行 1-1-1 短語建構練習：單字 1 次 → 局部短語 1 次 → 完整句子 1 次。`,
+      fluencyTip: '每次先跟讀一小段短句，減少句中猶豫與停頓。',
+      prosodyTip: '戴上耳機仔細聆聽，適度誇大模仿講者的語調起伏與節奏。',
+      greatTake: '清晰度與節奏表現都很棒！建議以 1.0 倍速接著跟讀下一段。',
+      summary: (overall, acc, pron, flu, pros, rate, target, rateUnit) =>
+        `綜合表現 ${overall}%：內容準確度 ${acc}%、發音清晰度 ${pron}%、流暢度 ${flu}%、語調節奏 ${pros}%。語速為 ${rate} ${rateUnit}（目標 ${target} ${rateUnit}）。`,
+      encHigh: '這次跟讀表現非常紮實！繼續精進節奏感與句尾語調會更自然。',
+      encStd: '很棒的練習！先專注下方兩項重點訓練，立刻再錄一次效果會更明顯。',
+    },
+    'zh-Hans': {
+      category: '发音与字词准确度',
+      discrepancy: (w) => `「${w}」的读法与原文存在偏差。`,
+      phraseBuildTip: (w) =>
+        `1-1-1 短语构建练习：先清楚单读「${w}」1 次，再连同前后 2–3 个词读 1 次，最后流畅读完整句 1 次。`,
+      narrowPitch: (stVal) =>
+        `音高起伏偏平（${stVal} ST），建议突出重音音节并加强句尾语调变化。`,
+      mirrorContour: '模仿原讲者在句尾的升降语调，并拉开重音元音的音高对比。',
+      unplannedPauses: (n) =>
+        `检测到 ${n} 次非预期句中停顿（>=250ms），试着以意群为单位流畅连读。`,
+      clippedMic: '检测到麦克风爆音（削波），建议稍微远离麦克风以获得更清晰的声学分析。',
+      drillFocus: (focus) =>
+        `针对 ${focus} 进行 1-1-1 短语构建练习：单词 1 次 → 局部短语 1 次 → 完整句子 1 次。`,
+      fluencyTip: '每次先跟读一小段短句，减少句中犹豫与停顿。',
+      prosodyTip: '戴上耳机仔细聆听，适度放大模仿讲者的语调起伏与节奏。',
+      greatTake: '清晰度与节奏表现都很棒！建议以 1.0 倍速接着跟读下一段。',
+      summary: (overall, acc, pron, flu, pros, rate, target, rateUnit) =>
+        `综合表现 ${overall}%：内容准确度 ${acc}%、发音清晰度 ${pron}%、流畅度 ${flu}%、语调节奏 ${pros}%。语速为 ${rate} ${rateUnit}（目标 ${target} ${rateUnit}）。`,
+      encHigh: '这次跟读表现非常扎实！继续打磨节奏感与句尾语调会更自然。',
+      encStd: '很棒的练习！先专注下方两项重点训练，立刻再录一次效果会更明显。',
+    },
+  };
+  const bc = baselineCopy[uiLocale];
+
   const unit = language === 'ja' ? 'Moras/min' : 'WPM';
   const priorityTop = diff.priorityTokens.slice(0, 3);
   const pronunciationFeedback = priorityTop.map((pt) => {
@@ -879,28 +1081,24 @@ export function evaluateAcousticsAndAlignment(params: {
     return {
       targetWord: word,
       readingOrIpa: '',
-      category: 'Articulation & Lexical Accuracy',
-      observedIssue: String(pt.explanation || `Discrepancy on '${word}'.`),
-      actionableTip: `1-1-1 Phrase-Build drill: say '${word}' 1x clearly, then the surrounding 3-word phrase 1x, then the full sentence 1x.`,
+      category: bc.category,
+      observedIssue: String(pt.explanation || bc.discrepancy(word)),
+      actionableTip: bc.phraseBuildTip(word),
       severity: pt.isContentWord ? 'high' : 'medium',
     };
   });
 
   const intonationTips: string[] = [];
   if (st > 0 && st < 0.85) {
-    intonationTips.push(
-      `Pitch variation was narrow (${st.toFixed(2)} ST); lean into stressed syllables and phrase-final pitch movement.`
-    );
+    intonationTips.push(bc.narrowPitch(st.toFixed(2)));
   } else {
-    intonationTips.push('Mirror the speaker’s phrase-final rise/fall contour and stressed vowel peaks.');
+    intonationTips.push(bc.mirrorContour);
   }
   if (unplannedPauseCount >= 2) {
-    intonationTips.push(
-      `Detected ${unplannedPauseCount} unplanned mid-clause pauses (>=250ms); link words smoothly across each clause.`
-    );
+    intonationTips.push(bc.unplannedPauses(unplannedPauseCount));
   }
   if (acoustics.isClipped) {
-    intonationTips.push('Microphone clipping detected; step back slightly for cleaner acoustic capture.');
+    intonationTips.push(bc.clippedMic);
   }
 
   const improvements: string[] = [];
@@ -909,30 +1107,30 @@ export function evaluateAcousticsAndAlignment(params: {
       .slice(0, 2)
       .map((f) => `'${f.targetWord}'`)
       .join(', ');
-    improvements.push(`Run a 1-1-1 Phrase-Build drill on ${focus}: 1x word, 1x short phrase, 1x full sentence.`);
+    improvements.push(bc.drillFocus(focus));
   }
   if (fluencyScore < 75) {
-    improvements.push('Shadow one short clause at a time to eliminate mid-clause hesitations.');
+    improvements.push(bc.fluencyTip);
   }
   if (prosodyScore < 75) {
-    improvements.push('Listen closely with headphones and exaggerate the speaker’s pitch movement.');
+    improvements.push(bc.prosodyTip);
   }
   if (improvements.length === 0) {
-    improvements.push('Great clarity and rhythm—try shadowing the next segment continuously at 1.0x speed.');
+    improvements.push(bc.greatTake);
   }
 
-  const explanation = `Measured ${overallScore.toFixed(1)}% overall: ${accuracyScore.toFixed(
-    1
-  )}% accuracy, ${pronunciationScore.toFixed(1)}% pronunciation, ${fluencyScore.toFixed(
-    1
-  )}% fluency, ${prosodyScore.toFixed(1)}% prosody. Speech rate was ${speechRateValue.toFixed(
-    1
-  )} ${unit} (target ${targetRateValue.toFixed(1)} ${unit}).`;
+  const explanation = bc.summary(
+    overallScore.toFixed(1),
+    accuracyScore.toFixed(1),
+    pronunciationScore.toFixed(1),
+    fluencyScore.toFixed(1),
+    prosodyScore.toFixed(1),
+    speechRateValue.toFixed(1),
+    targetRateValue.toFixed(1),
+    unit
+  );
 
-  const encouragement =
-    overallScore >= 80
-      ? 'Strong shadowing take! Keep refining rhythm and phrase-final pitch contours.'
-      : 'Solid effort—focus on the top two drills below and try another take right away.';
+  const encouragement = overallScore >= 80 ? bc.encHigh : bc.encStd;
 
   const audioCoaching: AudioCoachingFeedback = {
     phoneme_issues: pronunciationFeedback.map((f) => ({
@@ -950,6 +1148,7 @@ export function evaluateAcousticsAndAlignment(params: {
   return {
     assessmentStatus: 'scored',
     hardGateTriggered: false,
+    uiLocale,
     isValidWav: acoustics.isValidWav,
     isSilent: acoustics.isSilent,
     mode,
@@ -1016,7 +1215,9 @@ export function evaluateAcousticsAndAlignment(params: {
 export function mergeAudioCoachingIntoReport(
   detReport: Record<string, unknown>,
   coaching: AudioCoachingFeedback,
-  modelName: string
+  modelName: string,
+  coachingSourcePrefix = 'gemini_native_audio',
+  categoryLabel = 'Native Audio Pronunciation'
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...detReport };
   merged.audioCoaching = coaching;
@@ -1029,7 +1230,7 @@ export function mergeAudioCoachingIntoReport(
     merged.pronunciationFeedback = coaching.phoneme_issues.map((issue) => ({
       targetWord: issue.word,
       readingOrIpa: issue.phoneme_or_mora,
-      category: 'Native Audio Pronunciation',
+      category: categoryLabel,
       observedIssue: issue.observed_issue,
       actionableTip: issue.how_to_fix,
       severity: issue.severity,
@@ -1049,6 +1250,6 @@ export function mergeAudioCoachingIntoReport(
       ? `${coaching.encouragement} (${baseSummary})`
       : coaching.encouragement;
   }
-  merged.coachingSource = `gemini_native_audio:${modelName}`;
+  merged.coachingSource = `${coachingSourcePrefix}:${modelName}`;
   return merged;
 }

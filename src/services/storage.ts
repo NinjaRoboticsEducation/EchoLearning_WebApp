@@ -83,8 +83,19 @@ export function loadSavedVocabulary(): SavedVocabularyItem[] {
 export function loadPracticeHistory(): ShadowingAssessmentReport[] {
   return loadStudy().history;
 }
+function dedupeMaterialsById(items: SavedMaterial[]): SavedMaterial[] {
+  const seen = new Set<string>();
+  const unique: SavedMaterial[] = [];
+  for (const item of items) {
+    if (!item?.videoId || seen.has(item.videoId)) continue;
+    seen.add(item.videoId);
+    unique.push(item);
+  }
+  return unique;
+}
+
 export function loadCustomVideos(): SavedMaterial[] {
-  return loadStudy().materials;
+  return dedupeMaterialsById(loadStudy().materials);
 }
 
 function vocabularyKey(item: SavedVocabularyItem): string {
@@ -100,7 +111,7 @@ export function savePracticeHistory(items: ShadowingAssessmentReport[]): Shadowi
 }
 
 export function saveCustomVideos(items: SavedMaterial[]): SavedMaterial[] {
-  return updateStudy('materials', () => items);
+  return updateStudy('materials', () => dedupeMaterialsById(items));
 }
 
 export function saveVocabularyItem(item: SavedVocabularyItem): SavedVocabularyItem[] {
