@@ -294,24 +294,28 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       aria-label={copy.dialogLabel}
       className={
         isMobileViewport
-          ? 'fixed inset-x-0 bottom-0 z-50 rounded-t-2xl max-h-[65vh] overflow-y-auto bg-[#1e2331] text-[#eef1fa] border-t border-[#525a6d] shadow-2xl p-4'
-          : 'fixed z-50 w-[360px] sm:w-[400px] max-h-[82vh] overflow-y-auto bg-[#1e2331] text-[#eef1fa] border border-[#525a6d] rounded-xl shadow-2xl p-4 transition-opacity'
+          ? 'fixed inset-x-0 bottom-0 z-50 rounded-t-2xl max-h-[70vh] overflow-y-auto transcript-scroll bg-[#191b25] text-[#e1e1ef] border-t border-[#00e5ff]/55 shadow-[0_-16px_48px_rgba(0,0,0,0.75)] p-4'
+          : 'fixed z-50 w-[360px] sm:w-[410px] max-h-[82vh] overflow-y-auto transcript-scroll bg-[#191b25] text-[#e1e1ef] border border-[#00e5ff]/50 rounded-2xl shadow-[0_20px_54px_rgba(0,0,0,0.75),0_0_24px_rgba(0,229,255,0.14)] p-4 transition-opacity'
       }
     >
+      {isMobileViewport && (
+        <div className="w-10 h-1 rounded-full bg-[#3b494c] mx-auto mb-3" aria-hidden="true" />
+      )}
+
       {/* Draggable Floating Header Bar */}
       <div
         onMouseDown={handleMouseDownHeader}
-        className={`flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#525a6d]/60 select-none ${
+        className={`flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#3b494c]/70 select-none ${
           isMobileViewport ? '' : 'cursor-move'
         }`}
       >
-        <div className="flex items-center gap-1.5 text-xs text-[#b8c1d4] min-w-0">
-          {!isMobileViewport && <GripHorizontal className="w-3.5 h-3.5 text-[#b8c1d4] shrink-0" />}
-          <span className="font-semibold text-[#eef1fa]">{copy.title}</span>
+        <div className="flex items-center gap-1.5 text-xs text-[#bac9cc] min-w-0">
+          {!isMobileViewport && <GripHorizontal className="w-3.5 h-3.5 text-[#849396] shrink-0" />}
+          <span className="font-bold font-display text-[#e1e1ef]">{copy.title}</span>
           {lookupResult && (
             <>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#c3bbff] truncate">{lookupResult.partOfSpeech}</span>
+              <span aria-hidden="true" className="text-[#3b494c]">·</span>
+              <span className="font-semibold text-[#00e5ff] truncate">{lookupResult.partOfSpeech}</span>
             </>
           )}
         </div>
@@ -320,26 +324,26 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
           type="button"
           onClick={onClose}
           aria-label={copy.closeLabel}
-          className="p-1 text-[#b8c1d4] hover:text-white hover:bg-[#332b57] rounded-md transition-colors cursor-pointer shrink-0"
+          className="p-1.5 text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#282933] rounded-full transition-colors cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Word Title & Action Buttons */}
-      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-3.5">
         <div className="min-w-0">
-          <h3 className="text-lg font-bold text-[#eef1fa] flex flex-wrap items-baseline gap-1.5 break-words">
+          <h3 className="text-xl font-bold font-display text-[#e1e1ef] flex flex-wrap items-baseline gap-1.5 break-words">
             <span>{lookupResult?.word || selectedWord}</span>
             {lookupResult?.reading && lookupResult.reading !== lookupResult.word && (
-              <span className="text-sm font-normal text-[#c3bbff]">
+              <span className="text-sm font-medium text-[#00e5ff]">
                 【{lookupResult.reading}】
               </span>
             )}
           </h3>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#b8c1d4] mt-0.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#bac9cc] mt-1">
             {lookupResult?.ipa && (
-              <span className="font-mono-tabular text-[#eef1fa] bg-[#151925] border border-[#525a6d]/60 px-1.5 py-0.5 rounded">
+              <span className="font-mono-tabular text-[#c3f5ff] bg-[#0c0e17] border border-[#3b494c] px-2 py-0.5 rounded-full">
                 {lookupResult.ipa}
               </span>
             )}
@@ -362,12 +366,12 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
                 handlePlayReferenceAudio(lookupResult.word, lookupResult.language)
               }
               disabled={isPlayingTts}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[#151925] hover:bg-[#262d40] text-[#eef1fa] border border-[#525a6d] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isPlayingTts ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#c3bbff]" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00e5ff]" />
               ) : (
-                <Volume2 className="w-3.5 h-3.5 text-[#c3bbff]" />
+                <Volume2 className="w-3.5 h-3.5 text-[#00e5ff]" />
               )}
               <span>{copy.listen}</span>
             </button>
@@ -375,10 +379,10 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
             <button
               type="button"
               onClick={() => onSaveWord(lookupResult)}
-              className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isSaved
-                  ? 'bg-[#133328] text-[#6ee7b7] border border-[#235c47]'
-                  : 'bg-[#c3bbff] hover:bg-[#d4ceff] text-[#151925]'
+                  ? 'bg-[#92e700]/18 text-[#c2ff77] border border-[#92e700]/45'
+                  : 'bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24]'
               }`}
             >
               {isSaved ? (
@@ -398,43 +402,43 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
       </div>
 
       {isLoading && (
-        <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#b8c1d4]">
-          <Loader2 className="w-4 h-4 animate-spin text-[#c3bbff]" />
+        <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#bac9cc]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#00e5ff]" />
           <span>{copy.loading(selectedWord || '')}</span>
         </div>
       )}
 
       {error && !isLoading && (
-        <div role="alert" className="py-2 text-xs text-[#fda4af]">
+        <div role="alert" className="py-2 text-xs text-[#ffb4ab]">
           {error}
         </div>
       )}
 
-      {ttsError && <div className="mb-2 text-xs text-[#fcd34d]">{ttsError}</div>}
+      {ttsError && <div className="mb-2 text-xs text-[#ffb1c4]">{ttsError}</div>}
 
       {lookupResult && !isLoading && (
         <div className="space-y-3 text-xs">
           {lookupResult.contextualMeaning && (
-            <div className="p-2.5 bg-[#332b57] border border-[#c3bbff]/30 rounded-lg">
-              <div className="font-semibold text-[#c3bbff] mb-0.5 flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-[#c3bbff]" />
+            <div className="p-3 bg-[#00e5ff]/10 border border-[#00e5ff]/30 rounded-xl">
+              <div className="font-semibold text-[#c3f5ff] mb-1 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#00e5ff]" />
                 <span>{copy.meaningTitle}</span>
               </div>
-              <p className="text-[#eef1fa] leading-relaxed">
+              <p className="text-[#e1e1ef] leading-relaxed">
                 {lookupResult.contextualMeaning}
               </p>
             </div>
           )}
 
           {lookupResult.dictionaryDefinitions?.length > 0 && (
-            <div className="p-2.5 bg-[#151925] border border-[#525a6d]/70 rounded-lg">
-              <div className="font-semibold text-[#eef1fa] mb-1.5 flex items-center gap-1.5">
-                <BookOpen className="w-3.5 h-3.5 text-[#c3bbff]" />
+            <div className="p-3 bg-[#0c0e17] border border-[#3b494c] rounded-xl">
+              <div className="font-semibold text-[#e1e1ef] mb-1.5 flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5 text-[#00e5ff]" />
                 <span>
                   {lookupResult.language === 'ja' ? copy.dictTitleJa : copy.dictTitleEn}
                 </span>
               </div>
-              <ul className="list-disc list-inside space-y-1 text-[#d4d7e1]">
+              <ul className="list-disc list-inside space-y-1 text-[#bac9cc]">
                 {lookupResult.dictionaryDefinitions.map((def, i) => (
                   <li key={i} className="leading-relaxed">
                     {def}
@@ -445,19 +449,19 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
           )}
 
           {lookupResult.conversationExamples && lookupResult.conversationExamples.length > 0 ? (
-            <div className="p-2.5 bg-[#151925] border border-[#525a6d]/70 rounded-lg">
-              <div className="font-semibold text-[#c3bbff] mb-1.5 flex items-center gap-1.5">
-                <MessagesSquare className="w-3.5 h-3.5 text-[#c3bbff]" />
+            <div className="p-3 bg-[#0c0e17] border border-[#3b494c] rounded-xl">
+              <div className="font-semibold text-[#c3f5ff] mb-1.5 flex items-center gap-1.5">
+                <MessagesSquare className="w-3.5 h-3.5 text-[#00e5ff]" />
                 <span>{copy.bilingualExamples}</span>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {lookupResult.conversationExamples.map((ex, i) => (
-                  <div key={i} className="text-[#eef1fa] pl-2 border-l-2 border-[#c3bbff]">
-                    <div className="font-medium text-[#eef1fa] leading-snug">
+                  <div key={i} className="text-[#e1e1ef] pl-2.5 border-l-2 border-[#00e5ff]">
+                    <div className="font-medium text-[#e1e1ef] leading-snug">
                       {ex.sentence}
                     </div>
                     {ex.translation && (
-                      <div className="text-[11px] text-[#b8c1d4] mt-0.5">
+                      <div className="text-[11px] text-[#bac9cc] mt-0.5">
                         {ex.translation}
                       </div>
                     )}
@@ -466,16 +470,16 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
               </div>
             </div>
           ) : lookupResult.usageExample ? (
-            <div className="p-2.5 bg-[#151925] border border-[#525a6d]/70 rounded-lg">
-              <div className="font-semibold text-[#c3bbff] mb-1 flex items-center gap-1.5">
-                <MessagesSquare className="w-3.5 h-3.5 text-[#c3bbff]" />
+            <div className="p-3 bg-[#0c0e17] border border-[#3b494c] rounded-xl">
+              <div className="font-semibold text-[#c3f5ff] mb-1 flex items-center gap-1.5">
+                <MessagesSquare className="w-3.5 h-3.5 text-[#00e5ff]" />
                 <span>{copy.usageExample}</span>
               </div>
-              <div className="font-medium text-[#eef1fa] leading-snug">
+              <div className="font-medium text-[#e1e1ef] leading-snug">
                 {lookupResult.usageExample}
               </div>
               {lookupResult.usageExampleTranslation && (
-                <div className="text-[11px] text-[#b8c1d4] mt-0.5">
+                <div className="text-[11px] text-[#bac9cc] mt-0.5">
                   {lookupResult.usageExampleTranslation}
                 </div>
               )}
@@ -483,20 +487,20 @@ export const DictionaryPopover: React.FC<DictionaryPopoverProps> = ({
           ) : null}
 
           {(hasGenuinePitchAccent || lookupResult.pronunciationTip) && (
-            <div className="p-2.5 bg-[#151925] border border-[#525a6d]/60 rounded-lg space-y-1 text-[11px]">
+            <div className="p-3 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-1.5 text-[11px]">
               {hasGenuinePitchAccent && (
                 <div>
-                  <span className="text-[#b8c1d4] font-medium">
+                  <span className="text-[#bac9cc] font-medium">
                     {lookupResult.language === 'ja' ? copy.pitchAccent : copy.stressPattern}
                   </span>
-                  <span className="text-[#eef1fa] font-semibold">
+                  <span className="text-[#c2ff77] font-semibold">
                     {lookupResult.pitchAccent}
                   </span>
                 </div>
               )}
               {lookupResult.pronunciationTip && (
-                <div className="text-[#d4d7e1]">
-                  <span className="text-[#b8c1d4] font-medium">{copy.pronunciationTip}</span>
+                <div className="text-[#e1e1ef]">
+                  <span className="text-[#bac9cc] font-medium">{copy.pronunciationTip}</span>
                   {lookupResult.pronunciationTip}
                 </div>
               )}

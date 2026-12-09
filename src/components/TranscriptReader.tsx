@@ -272,12 +272,12 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl flex flex-col h-[520px] overflow-hidden min-w-0">
+    <div className="bg-[#1d1f29] border border-[#3b494c] rounded-2xl flex flex-col h-[540px] overflow-hidden min-w-0">
       {/* Reader Header & Display Controls */}
-      <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 min-w-0 shrink-0">
+      <div className="px-4 py-3 bg-[#191b25] border-b border-[#3b494c] flex flex-wrap items-center justify-between gap-2 min-w-0 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <BookOpen className="w-4 h-4 text-sky-600 shrink-0" />
-          <h2 className="text-sm font-semibold text-slate-900 truncate">
+          <BookOpen className="w-4 h-4 text-[#00e5ff] shrink-0" />
+          <h2 className="text-sm font-bold font-display text-[#e1e1ef] truncate">
             Transcript Reader ({segments.length})
           </h2>
         </div>
@@ -288,10 +288,10 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
               type="button"
               aria-pressed={showFurigana}
               onClick={onToggleFurigana}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3 py-1 text-xs font-semibold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 showFurigana
-                  ? 'bg-[#c3bbff] text-[#151925]'
-                  : 'bg-[#151925] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                  ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_12px_rgba(0,229,255,0.22)]'
+                  : 'bg-[#0c0e17] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:text-[#e1e1ef]'
               }`}
             >
               振り仮名 Furigana
@@ -301,10 +301,10 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
             type="button"
             aria-pressed={autoScroll}
             onClick={onToggleAutoScroll}
-            className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3 py-1 text-xs font-semibold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               autoScroll
-                ? 'bg-[#c3bbff] text-[#151925]'
-                : 'bg-[#151925] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                ? 'bg-[#92e700]/20 text-[#c2ff77] border border-[#92e700]/50'
+                : 'bg-[#0c0e17] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:text-[#e1e1ef]'
             }`}
           >
             Auto-Sync
@@ -313,12 +313,12 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
       </div>
 
       {/* Sub-bar: Continuous Segment Range Selection */}
-      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 space-y-1 text-xs text-slate-600 shrink-0">
+      <div className="px-4 py-2.5 bg-[#0c0e17] border-b border-[#3b494c] space-y-1 text-xs text-[#bac9cc] shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span>
               {selectionCopy.scopeLabel}{' '}
-              <strong className="text-slate-900 font-mono-tabular">
+              <strong className="text-[#c3f5ff] font-mono-tabular">
                 {continuousRange.segments.length === segments.length
                   ? selectionCopy.fullVideo(segments.length)
                   : selectedStartSeg && selectedEndSeg
@@ -338,7 +338,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                   onClick={onResetToActiveSegment}
                   disabled={disabledControls}
                   title="Reset selection to only the currently active segment"
-                  className="text-slate-600 hover:text-slate-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  className="text-[#bac9cc] hover:text-[#e1e1ef] font-medium underline underline-offset-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   Reset to Active
                 </button>
@@ -347,7 +347,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
               type="button"
               onClick={onSelectAllSegments}
               disabled={disabledControls}
-              className="text-sky-700 hover:text-sky-900 font-medium underline cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="text-[#00e5ff] hover:text-[#c3f5ff] font-semibold underline underline-offset-2 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               {continuousRange.segments.length === segments.length
                 ? 'Select Active Only'
@@ -355,7 +355,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
             </button>
           </div>
         </div>
-        <div className="text-[11px] text-slate-500 leading-snug">
+        <div className="text-[11px] text-[#849396] leading-snug">
           {selectionCopy.continuousHint}
         </div>
       </div>
@@ -363,7 +363,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
       {/* Scrollable Synchronized Segments */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 overflow-y-auto transcript-scroll divide-y divide-slate-100 pb-2"
+        className="flex-1 min-h-0 overflow-y-auto transcript-scroll divide-y divide-[#3b494c]/55 pb-2"
       >
         {segments.map((segment, idx) => {
           const isActive = idx === activeSegmentIndex;
@@ -399,23 +399,23 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
               ref={(el) => {
                 segmentRefs.current[idx] = el;
               }}
-              className={`p-3 sm:p-4 transition-colors min-w-0 border-l-4 ${
+              className={`p-3.5 sm:p-4 transition-colors min-w-0 border-l-[3px] ${
                 isSelectedForPractice
-                  ? 'border-l-[#c3bbff]'
+                  ? 'border-l-[#00e5ff]'
                   : isAdjacentToSelection
-                  ? 'border-l-transparent hover:border-l-[#c3bbff]/45'
+                  ? 'border-l-transparent hover:border-l-[#00e5ff]/45'
                   : 'border-l-transparent'
               } ${
                 isActive
-                  ? 'bg-[#332b57]'
+                  ? 'bg-[#282933] shadow-[inset_0_0_24px_rgba(0,229,255,0.07)]'
                   : isSelectedForPractice
-                  ? 'bg-[#1e2331] hover:bg-[#262d40]'
-                  : 'bg-[#151925]/60 opacity-85 hover:opacity-100 hover:bg-[#262d40]'
+                  ? 'bg-[#191b25] hover:bg-[#222533]'
+                  : 'bg-[#0c0e17]/40 opacity-85 hover:opacity-100 hover:bg-[#191b25]'
               }`}
             >
               {/* Segment Top Meta & Quick Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#bac9cc] min-w-0">
                   <input
                     type="checkbox"
                     checked={isSelectedForPractice}
@@ -430,33 +430,31 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                       onToggleSegmentSelection(segment.id, { shiftKey });
                     }}
                     aria-label={`Include segment ${idx + 1} in continuous shadowing range`}
-                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                    className="w-3.5 h-3.5 rounded accent-[#00e5ff] cursor-pointer"
                   />
                   <button
                     type="button"
                     onClick={() => onSelectSegmentToSeek(segment)}
-                    className="font-mono-tabular font-medium text-sky-700 hover:text-sky-900 hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="font-mono-tabular font-semibold text-[#00e5ff] hover:text-[#c3f5ff] hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <Play className="w-3 h-3 shrink-0" />
+                    <Play className="w-3 h-3 shrink-0 fill-current" />
                     <span>
                       {formatTimestamp(segment.startTime)} – {formatTimestamp(segment.endTime)}
                     </span>
                   </button>
                   {isActive && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-sky-800">Playing</span>
-                    </>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-[#92e700]/18 text-[#c2ff77] border border-[#92e700]/40">
+                      Playing
+                    </span>
                   )}
                   {isLooping && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-semibold text-amber-700">Looping</span>
-                    </>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-[#b20055]/30 text-[#ffb1c4] border border-[#ffb1c4]/40">
+                      Looping
+                    </span>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={disabledControls}
@@ -464,10 +462,10 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                       isEditingThis ? handleCancelEdit() : handleStartEdit(segment)
                     }
                     title="Edit or correct this transcript line"
-                    className={`px-2 py-1 text-xs font-medium rounded transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                       isEditingThis
-                        ? 'bg-sky-100 text-sky-900'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        ? 'bg-[#00e5ff]/20 text-[#c3f5ff] border border-[#00e5ff]/50'
+                        : 'text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#32343f]'
                     }`}
                   >
                     <Edit3 className="w-3 h-3" />
@@ -478,10 +476,10 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                     type="button"
                     onClick={() => onToggleLoopSegment(segment)}
                     aria-pressed={isLooping}
-                    className={`px-2 py-1 text-xs font-medium rounded transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                       isLooping
-                        ? 'bg-amber-100 text-amber-900'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        ? 'bg-[#b20055]/30 text-[#ffb1c4] border border-[#ffb1c4]/45'
+                        : 'text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#32343f]'
                     }`}
                   >
                     <Repeat className="w-3 h-3" />
@@ -492,7 +490,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                     type="button"
                     disabled={disabledControls}
                     onClick={() => onStartShadowingSegment(segment)}
-                    className="px-2.5 py-1 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    className="px-3 py-1 text-xs font-bold bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] rounded-full transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   >
                     <Mic className="w-3 h-3" />
                     <span>Shadow</span>
@@ -502,11 +500,11 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
 
               {/* Inline Transcript Editor Mode vs. Interactive Reader Mode */}
               {isEditingThis ? (
-                <div className="mt-2 p-3 bg-white border border-sky-300 rounded-lg space-y-2.5">
+                <div className="mt-2 p-3.5 bg-[#0c0e17] border border-[#00e5ff]/50 rounded-xl space-y-3">
                   <div>
                     <label
                       htmlFor={textFieldId}
-                      className="block text-[11px] font-semibold text-slate-600 mb-1"
+                      className="block text-[11px] font-semibold text-[#bac9cc] mb-1"
                     >
                       Transcript Line ({language === 'ja' ? 'Japanese · 日本語' : 'English'})
                     </label>
@@ -515,15 +513,15 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                       rows={2}
                       value={draftText}
                       onChange={(e) => setDraftText(e.target.value)}
-                      className="w-full p-2 text-sm bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:border-sky-600"
+                      className="w-full p-2.5 text-sm bg-[#191b25] text-[#e1e1ef] border border-[#3b494c] rounded-xl focus:outline-none focus:border-[#00e5ff]"
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 max-w-xs">
+                  <div className="grid grid-cols-2 gap-2.5 max-w-xs">
                     <div>
                       <label
                         htmlFor={startFieldId}
-                        className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        className="block text-[11px] font-semibold text-[#bac9cc] mb-1"
                       >
                         Start (s)
                       </label>
@@ -534,13 +532,13 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                         min="0"
                         value={draftStartTime}
                         onChange={(e) => setDraftStartTime(e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs font-mono-tabular bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-sky-600"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-[#191b25] text-[#e1e1ef] border border-[#3b494c] rounded-xl focus:outline-none focus:border-[#00e5ff]"
                       />
                     </div>
                     <div>
                       <label
                         htmlFor={endFieldId}
-                        className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        className="block text-[11px] font-semibold text-[#bac9cc] mb-1"
                       >
                         End (s)
                       </label>
@@ -551,13 +549,13 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                         min="0.5"
                         value={draftEndTime}
                         onChange={(e) => setDraftEndTime(e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs font-mono-tabular bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-sky-600"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-[#191b25] text-[#e1e1ef] border border-[#3b494c] rounded-xl focus:outline-none focus:border-[#00e5ff]"
                       />
                     </div>
                   </div>
 
                   {editError && (
-                    <p role="alert" className="text-xs text-red-500">
+                    <p role="alert" className="text-xs text-[#ffb4ab]">
                       {editError}
                     </p>
                   )}
@@ -567,7 +565,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                       <button
                         type="button"
                         onClick={() => onAddSegmentAfter(idx)}
-                        className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
+                        className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#282933] rounded-full cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                         <span>Insert Line Below</span>
@@ -579,7 +577,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                             setEditingSegmentId(null);
                             onDeleteSegment(segment.id);
                           }}
-                          className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                          className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ffb4ab] hover:bg-[#93000a]/35 rounded-full cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
                           <span>Delete Line</span>
@@ -591,7 +589,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                       <button
                         type="button"
                         onClick={handleCancelEdit}
-                        className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                        className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] rounded-full cursor-pointer"
                       >
                         <X className="w-3 h-3" />
                         <span>Cancel</span>
@@ -600,7 +598,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                         type="button"
                         onClick={() => handleSaveEdit(segment)}
                         disabled={isRetokenizing}
-                        className="flex items-center gap-1 px-3 py-1 text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded-md cursor-pointer disabled:opacity-50"
+                        className="flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] rounded-full cursor-pointer disabled:opacity-50"
                       >
                         {isRetokenizing ? (
                           <>
@@ -621,7 +619,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                 <div
                   className={`leading-relaxed break-words ${
                     language === 'ja' ? 'text-lg tracking-wide' : 'text-[17px]'
-                  } text-slate-900 flex flex-wrap items-baseline gap-x-1 gap-y-1.5`}
+                  } text-[#e1e1ef] flex flex-wrap items-baseline gap-x-1 gap-y-1.5`}
                 >
                   {tokens.map((tok, tIdx) => {
                     const isPunctuationOnly = /^[.,!?;:"'()「」『』、。！？—-]+$/.test(
@@ -629,7 +627,7 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                     );
                     if (isPunctuationOnly) {
                       return (
-                        <span key={tIdx} className="text-slate-500 mr-0.5">
+                        <span key={tIdx} className="text-[#849396] mr-0.5">
                           {tok.surface}
                         </span>
                       );
@@ -657,17 +655,17 @@ export const TranscriptReader: React.FC<TranscriptReaderProps> = ({
                             tok
                           );
                         }}
-                        className="group relative inline-flex flex-col items-center px-1.5 py-0.5 rounded-md hover:bg-[#c3bbff] focus-visible:outline-2 focus-visible:outline-[#c3bbff] transition-colors cursor-pointer text-left"
+                        className="group relative inline-flex flex-col items-center px-1.5 py-0.5 rounded-lg hover:bg-[#00e5ff] focus-visible:outline-2 focus-visible:outline-[#00e5ff] transition-colors cursor-pointer text-left"
                       >
                         {shouldRenderRuby ? (
-                          <ruby className="font-medium text-[#eef1fa] group-hover:text-[#151925]!">
+                          <ruby className="font-medium text-[#e1e1ef] group-hover:text-[#001f24]!">
                             {tok.surface}
-                            <rt className="text-[11px] text-[#b8c1d4] group-hover:text-[#151925]!">
+                            <rt className="text-[11px] text-[#bac9cc] group-hover:text-[#001f24]!">
                               {tok.reading}
                             </rt>
                           </ruby>
                         ) : (
-                          <span className="font-medium text-[#eef1fa] group-hover:text-[#151925]! border-b border-transparent group-hover:border-[#151925]/40">
+                          <span className="font-medium text-[#e1e1ef] group-hover:text-[#001f24]! border-b border-transparent group-hover:border-[#001f24]/40">
                             {tok.surface}
                           </span>
                         )}

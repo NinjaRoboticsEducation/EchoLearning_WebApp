@@ -213,8 +213,232 @@ app.post('/api/system/settings', (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Transcript Fetch (YouTube -> gemini-4-hydrogen, SQLite Cache-First)
+// Transcript Fetch (YouTube -> gemini-4-hydrogen, SQLite Cache-First + Async Jobs)
 // ---------------------------------------------------------------------------
+
+type TranscriptJobStage = 'queued' | 'metadata' | 'transcribing' | 'saving' | 'complete' | 'error';
+
+interface TranscriptJob {
+  videoId: string;
+  preferredLanguage: 'en' | 'ja';
+  thinkingLevel: 'medium' | 'high';
+  stage: TranscriptJobStage;
+  progress: number;
+  message: string;
+  title?: string;
+  channel?: string;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  video?: Record<string, unknown>;
+  error?: string;
+  promise: Promise<Record<string, unknown>>;
+}
+
+const TRANSCRIPT_JOB_TTL_MS = 15 * 60 * 1000;
+const transcriptJobs = new Map<string, TranscriptJob>();
+
+function pruneFinishedTranscriptJobs(): void {
+  const now = Date.now();
+  for (const [id, job] of transcriptJobs.entries()) {
+    if (
+      (job.stage === 'complete' || job.stage === 'error') &&
+      job.finishedAt &&
+      now - job.finishedAt > TRANSCRIPT_JOB_TTL_MS
+    ) {
+      transcriptJobs.delete(id);
+    }
+  }
+}
+
+function isJobActive(job: TranscriptJob | undefined): job is TranscriptJob {
+  return Boolean(
+    job &&
+      (job.stage === 'queued' ||
+        job.stage === 'metadata' ||
+        job.stage === 'transcribing' ||
+        job.stage === 'saving')
+  );
+}
+
+function computeJobDisplayProgress(job: TranscriptJob): number {
+  if (job.stage === 'complete') return 100;
+  if (job.stage === 'saving') return 92;
+  if (job.stage === 'metadata' || job.stage === 'queued') return Math.max(18, job.progress);
+  if (job.stage === 'transcribing') {
+    const elapsedSec = Math.max(0, (Date.now() - job.startedAt) / 1000);
+    // Smooth asymptotic ramp from 42% up to 88% during long High-Thinking jobs
+    const ramp = Math.round(46 * (1 - Math.exp(-elapsedSec / 90)));
+    return Math.min(88, 42 + ramp);
+  }
+  return job.progress;
+}
+
+function formatJobPayload(job: TranscriptJob, reattached = false): Record<string, unknown> {
+  const now = Date.now();
+  const elapsedSec = Math.max(0, Math.round(((job.finishedAt || now) - job.startedAt) / 1000));
+  if (job.stage === 'complete') {
+    return {
+      status: 'complete',
+      stage: 'complete',
+      videoId: job.videoId,
+      progress: 100,
+      message: job.message,
+      title: job.title,
+      channel: job.channel,
+      thinkingLevel: job.thinkingLevel,
+      elapsedSec,
+      cached: false,
+      video: job.video || getMaterial(job.videoId),
+    };
+  }
+  if (job.stage === 'error') {
+    return {
+      status: 'error',
+      stage: 'error',
+      videoId: job.videoId,
+      progress: job.progress,
+      error: job.error || job.message,
+      message: job.error || job.message,
+      title: job.title,
+      channel: job.channel,
+      thinkingLevel: job.thinkingLevel,
+      elapsedSec,
+    };
+  }
+  return {
+    status: 'processing',
+    stage: job.stage,
+    videoId: job.videoId,
+    progress: computeJobDisplayProgress(job),
+    message: job.message,
+    title: job.title,
+    channel: job.channel,
+    thinkingLevel: job.thinkingLevel,
+    elapsedSec,
+    reattached,
+  };
+}
+
+function startOrGetTranscriptJob(params: {
+  videoId: string;
+  preferredLanguage: 'en' | 'ja';
+  thinkingLevel: 'medium' | 'high';
+}): { job: TranscriptJob; reattached: boolean } {
+  pruneFinishedTranscriptJobs();
+  const existing = transcriptJobs.get(params.videoId);
+  if (isJobActive(existing)) {
+    return { job: existing, reattached: true };
+  }
+
+  const now = Date.now();
+  let resolveJob!: (val: Record<string, unknown>) => void;
+  let rejectJob!: (err: unknown) => void;
+  const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
+    resolveJob = resolve;
+    rejectJob = reject;
+  });
+  // Prevent unhandled rejection if no caller is actively awaiting the promise
+  promise.catch(() => {});
+
+  const job: TranscriptJob = {
+    videoId: params.videoId,
+    preferredLanguage: params.preferredLanguage,
+    thinkingLevel: params.thinkingLevel,
+    stage: 'metadata',
+    progress: 20,
+    message: 'Fetching YouTube video metadata...',
+    startedAt: now,
+    updatedAt: now,
+    promise,
+  };
+
+  transcriptJobs.set(params.videoId, job);
+
+  void (async () => {
+    try {
+      const meta = await fetchYouTubeOembed(params.videoId);
+      job.title = meta.title;
+      job.channel = meta.channel;
+      job.stage = 'transcribing';
+      job.progress = 42;
+      job.updatedAt = Date.now();
+      job.message = `Transcribing audio directly with ${GEMINI_HYDROGEN_MODEL} (${params.thinkingLevel} thinking)...`;
+
+      const generated = await generateYouTubeShadowingMaterial({
+        videoId: params.videoId,
+        preferredLanguage: params.preferredLanguage,
+        thinkingLevel: params.thinkingLevel,
+        title: meta.title,
+        channel: meta.channel,
+      });
+
+      job.stage = 'saving';
+      job.progress = 92;
+      job.updatedAt = Date.now();
+      job.message = 'Caching shadowing segments & Furigana in SQLite...';
+
+      const saved = saveMaterial(generated);
+      job.stage = 'complete';
+      job.progress = 100;
+      job.video = saved;
+      job.message = 'Shadowing transcript ready.';
+      job.updatedAt = Date.now();
+      job.finishedAt = job.updatedAt;
+      resolveJob(saved);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to generate transcript from YouTube video.';
+      console.error(`[EchoLearning] Transcript job failed for ${params.videoId}:`, msg);
+      job.stage = 'error';
+      job.error = msg;
+      job.message = msg;
+      job.updatedAt = Date.now();
+      job.finishedAt = job.updatedAt;
+      rejectJob(err);
+    }
+  })();
+
+  return { job, reattached: false };
+}
+
+app.get('/api/transcript/status/:videoId', (req, res) => {
+  pruneFinishedTranscriptJobs();
+  const videoId = extractYouTubeId(String(req.params.videoId || ''));
+  if (!videoId) {
+    res.status(400).json({ status: 'error', error: 'Invalid YouTube video ID.' });
+    return;
+  }
+
+  const job = transcriptJobs.get(videoId);
+  if (job) {
+    res.json(formatJobPayload(job));
+    return;
+  }
+
+  // Fallback to SQLite in case the job finished earlier or server restarted right after saving
+  const cached = getMaterial(videoId);
+  const cachedSegments = cached && Array.isArray(cached.segments) ? cached.segments : [];
+  if (cached && cachedSegments.length > 0) {
+    res.json({
+      status: 'complete',
+      stage: 'complete',
+      videoId,
+      progress: 100,
+      message: 'Loaded cached shadowing transcript from SQLite.',
+      cached: true,
+      elapsedSec: 0,
+      video: cached,
+    });
+    return;
+  }
+
+  res.status(404).json({
+    status: 'not_found',
+    videoId,
+    error: 'No active transcript generation job found for this video.',
+  });
+});
 
 app.post('/api/transcript/fetch', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
@@ -227,7 +451,8 @@ app.post('/api/transcript/fetch', async (req, res) => {
       : body.thinkingLevel === 'medium'
       ? 'medium'
       : settings.youtube_thinking_level;
-  const wantStream = body.stream === true;
+  const wantAsync = body.async === true;
+  const wantStream = body.stream === true && !wantAsync;
 
   const videoId = extractYouTubeId(urlOrId);
   if (!videoId) {
@@ -242,9 +467,23 @@ app.post('/api/transcript/fetch', async (req, res) => {
   const cached = getMaterial(videoId);
   const cachedSegments = cached && Array.isArray(cached.segments) ? cached.segments : [];
   if (cached && cachedSegments.length > 0) {
+    if (wantAsync) {
+      res.json({
+        status: 'complete',
+        stage: 'complete',
+        videoId,
+        progress: 100,
+        message: 'Loaded cached shadowing transcript from SQLite.',
+        cached: true,
+        elapsedSec: 0,
+        video: cached,
+      });
+      return;
+    }
     if (wantStream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.write(
         `${JSON.stringify({
           type: 'meta',
@@ -276,9 +515,23 @@ app.post('/api/transcript/fetch', async (req, res) => {
     return;
   }
 
+  // 2. Async Background Job mode (immune to proxy idle/300s stream timeouts)
+  if (wantAsync) {
+    const { job, reattached } = startOrGetTranscriptJob({
+      videoId,
+      preferredLanguage,
+      thinkingLevel,
+    });
+    res.status(202).json(formatJobPayload(job, reattached));
+    return;
+  }
+
+  // 3. Legacy NDJSON Stream mode (with 10s keep-alive heartbeats + deduplicated job)
   if (wantStream) {
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
 
     const writeEvent = (ev: Record<string, unknown>) => {
@@ -287,50 +540,51 @@ app.post('/api/transcript/fetch', async (req, res) => {
       }
     };
 
+    const { job } = startOrGetTranscriptJob({
+      videoId,
+      preferredLanguage,
+      thinkingLevel,
+    });
+
+    let sentMeta = false;
+    const emitHeartbeat = () => {
+      if (!sentMeta && job.title) {
+        sentMeta = true;
+        writeEvent({
+          type: 'meta',
+          videoId,
+          title: job.title,
+          channel: job.channel || 'YouTube Creator',
+          durationSec: 180,
+          language: preferredLanguage,
+        });
+      }
+      if (isJobActive(job)) {
+        const elapsedSec = Math.max(0, Math.round((Date.now() - job.startedAt) / 1000));
+        writeEvent({
+          type: 'progress',
+          progress: computeJobDisplayProgress(job),
+          message: job.message,
+          elapsedSec,
+        });
+      }
+    };
+
+    emitHeartbeat();
+    const heartbeatTimer = setInterval(emitHeartbeat, 10_000);
+    req.on('close', () => clearInterval(heartbeatTimer));
+
     try {
-      writeEvent({
-        type: 'progress',
-        progress: 20,
-        message: 'Fetching YouTube video metadata...',
-      });
-
-      const meta = await fetchYouTubeOembed(videoId);
-      writeEvent({
-        type: 'meta',
-        videoId,
-        title: meta.title,
-        channel: meta.channel,
-        durationSec: 180,
-        language: preferredLanguage,
-      });
-
-      writeEvent({
-        type: 'progress',
-        progress: 45,
-        message: `Transcribing audio directly with ${GEMINI_HYDROGEN_MODEL} (${thinkingLevel} thinking)...`,
-      });
-
-      const generated = await generateYouTubeShadowingMaterial({
-        videoId,
-        preferredLanguage,
-        thinkingLevel,
-        title: meta.title,
-        channel: meta.channel,
-      });
-
-      writeEvent({
-        type: 'progress',
-        progress: 90,
-        message: 'Caching shadowing segments & Furigana in SQLite...',
-      });
-
-      const saved = saveMaterial(generated);
+      const saved = await job.promise;
+      clearInterval(heartbeatTimer);
       writeEvent({ type: 'complete', video: saved, cached: false });
     } catch (err) {
+      clearInterval(heartbeatTimer);
       const msg =
         err instanceof Error ? err.message : 'Failed to generate transcript from YouTube video.';
       writeEvent({ type: 'error', error: msg, message: msg });
     } finally {
+      clearInterval(heartbeatTimer);
       if (!res.writableEnded) {
         res.end();
       }
@@ -338,13 +592,14 @@ app.post('/api/transcript/fetch', async (req, res) => {
     return;
   }
 
+  // 4. Synchronous JSON mode (deduplicated)
   try {
-    const generated = await generateYouTubeShadowingMaterial({
+    const { job } = startOrGetTranscriptJob({
       videoId,
       preferredLanguage,
       thinkingLevel,
     });
-    const saved = saveMaterial(generated);
+    const saved = await job.promise;
     res.json({ video: saved, cached: false });
   } catch (err) {
     sendErrorResponse(res, err, 'Failed to generate transcript from YouTube video.');
@@ -1035,6 +1290,8 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 
 async function startServer() {
   const httpServer = http.createServer(app);
+  // Disable Node's default 300s requestTimeout so long-running Gemini streams/uploads never abort early
+  httpServer.requestTimeout = 0;
   attachLiveAsrWebSocket(httpServer);
 
   const distDir = path.join(PROJECT_ROOT, 'dist');

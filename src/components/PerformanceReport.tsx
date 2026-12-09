@@ -699,55 +699,55 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
     if (status === 'hallucination_filtered') {
       return {
         text: copy.tierHallucination,
-        color: 'text-amber-600',
+        color: 'text-[#ffb1c4] bg-[#b20055]/25 border-[#ffb1c4]/40',
         note: copy.tierHallucinationNote,
       };
     }
     if (status === 'too_short') {
       return {
         text: copy.tierTooShort,
-        color: 'text-amber-600',
+        color: 'text-[#ffb1c4] bg-[#b20055]/25 border-[#ffb1c4]/40',
         note: copy.tierTooShortNote,
       };
     }
     if (status === 'no_speech' || status === 'no_speech_detected' || status === 'silent_recording') {
       return {
         text: copy.tierNoSpeech,
-        color: 'text-red-500',
+        color: 'text-[#ffb4ab] bg-[#93000a]/30 border-[#ffb4ab]/40',
         note: copy.tierNoSpeechNote,
       };
     }
     if (status === 'decode_error' || status === 'low_audio_quality' || status === 'invalid_audio') {
       return {
         text: copy.tierLowQuality,
-        color: 'text-amber-600',
+        color: 'text-[#ffb1c4] bg-[#b20055]/25 border-[#ffb1c4]/40',
         note: copy.tierLowQualityNote,
       };
     }
     if (score >= 88) {
       return {
         text: copy.tierHighMastery,
-        color: 'text-emerald-600',
+        color: 'text-[#c2ff77] bg-[#92e700]/15 border-[#92e700]/45',
         note: copy.tierHighMasteryNote,
       };
     }
     if (score >= 72) {
       return {
         text: copy.tierSolidFluency,
-        color: 'text-sky-600',
+        color: 'text-[#c3f5ff] bg-[#00e5ff]/15 border-[#00e5ff]/45',
         note: undefined,
       };
     }
     if (score > 0) {
       return {
         text: copy.tierNeedsPractice,
-        color: 'text-amber-600',
+        color: 'text-[#ffb1c4] bg-[#b20055]/25 border-[#ffb1c4]/40',
         note: undefined,
       };
     }
     return {
       text: copy.tierNoSpeech,
-      color: 'text-red-500',
+      color: 'text-[#ffb4ab] bg-[#93000a]/30 border-[#ffb4ab]/40',
       note: copy.tierZeroFallbackNote,
     };
   };
@@ -874,38 +874,41 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
   );
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+    <div className="bg-[#1d1f29] border border-[#3b494c] rounded-2xl p-5 sm:p-6 space-y-5">
       {/* Section A: Overall Performance Score & Next Steps */}
-      <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <Award className="w-4 h-4 text-sky-600 shrink-0" />
-            <span>{copy.headerTitle}</span>
-            <span aria-hidden="true">·</span>
-            <span>
+      <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[#3b494c]/80">
+        <div className="space-y-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#bac9cc]">
+            <Award className="w-4 h-4 text-[#00e5ff] shrink-0" />
+            <span className="font-semibold text-[#e1e1ef]">{copy.headerTitle}</span>
+            <span aria-hidden="true" className="text-[#3b494c]">·</span>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#282933] border border-[#3b494c] text-[11px] font-medium text-[#c3f5ff]">
               {report.mode === 'listen_repeat'
                 ? copy.modeListenRepeat
                 : copy.modeSimultaneous}
             </span>
             {report.isDemo && (
-              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#b20055]/25 text-[#ffb1c4] border border-[#ffb1c4]/40 font-semibold text-[11px]">
                 {copy.demoTakeBadge}
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-baseline gap-3">
-            <span className="text-3xl font-bold font-mono-tabular text-slate-900">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-4xl font-bold font-display font-mono-tabular text-[#00e5ff] tracking-tight">
               {Math.round(report.overallScore)}
-              <span className="text-lg font-normal text-slate-400">/100</span>
+              <span className="text-lg font-normal text-[#849396] ml-0.5">/100</span>
             </span>
-            <span className={`text-sm font-semibold ${tier.color}`} title={tier.note}>
+            <span
+              className={`px-3 py-1 rounded-full border text-xs font-bold ${tier.color}`}
+              title={tier.note}
+            >
               {tier.text}
             </span>
           </div>
           {tier.note && !isDiagnosticHardGate && (
-            <p className="text-[11px] text-emerald-800 font-medium">{tier.note}</p>
+            <p className="text-[11px] text-[#c2ff77] font-medium">{tier.note}</p>
           )}
-          <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+          <p className="text-xs text-[#bac9cc] max-w-2xl leading-relaxed">
             {report.scoreExplanation}
           </p>
         </div>
@@ -915,9 +918,9 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
             type="button"
             onClick={onReplayOriginalSegment}
             disabled={!onReplayOriginalSegment}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Play className="w-3.5 h-3.5 text-sky-600" />
+            <Play className="w-3.5 h-3.5 text-[#00e5ff] fill-current" />
             <span>{copy.replayNativeAudio}</span>
           </button>
 
@@ -925,7 +928,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
             type="button"
             onClick={onRetryPractice}
             disabled={!onRetryPractice}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="echo-primary flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{copy.practiceAgain}</span>
@@ -937,12 +940,12 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       {isDiagnosticHardGate && tier.note && (
         <div
           role="status"
-          className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-950"
+          className="p-3.5 bg-[#b20055]/20 border border-[#ffb1c4]/40 rounded-xl flex items-start gap-2.5 text-xs text-[#ffc0cf]"
         >
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="w-4 h-4 text-[#ffb1c4] shrink-0 mt-0.5" />
           <div className="space-y-0.5">
-            <div className="font-semibold">{tier.text}</div>
-            <p className="text-amber-900">{tier.note}</p>
+            <div className="font-semibold text-[#ffb1c4]">{tier.text}</div>
+            <p>{tier.note}</p>
           </div>
         </div>
       )}
@@ -950,104 +953,112 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       {isClipped && (
         <div
           role="status"
-          className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-950"
+          className="p-3.5 bg-[#b20055]/20 border border-[#ffb1c4]/40 rounded-xl flex items-start gap-2.5 text-xs text-[#ffc0cf]"
         >
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="w-4 h-4 text-[#ffb1c4] shrink-0 mt-0.5" />
           <div>
-            <strong>{copy.clippingTitle}</strong> {copy.clippingBody}
+            <strong className="text-[#ffb1c4]">{copy.clippingTitle}</strong> {copy.clippingBody}
           </div>
         </div>
       )}
 
       {/* 4 Evaluation Dimensions Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {pillars.map((p) => (
-          <div
-            key={p.label}
-            className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-lg flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-800">{p.label}</span>
-                <span className="text-base font-bold font-mono-tabular text-slate-900">
-                  {Math.round(p.score)}%
-                </span>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {pillars.map((p) => {
+          const scoreTone =
+            p.score >= 85
+              ? 'text-[#c2ff77]'
+              : p.score >= 70
+              ? 'text-[#00e5ff]'
+              : 'text-[#ffb1c4]';
+          const barTone =
+            p.score >= 85
+              ? 'bg-[#92e700]'
+              : p.score >= 70
+              ? 'bg-[#00e5ff]'
+              : 'bg-[#ffb1c4]';
+          return (
+            <div
+              key={p.label}
+              className="p-4 bg-[#0c0e17] border border-[#3b494c] rounded-xl flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold font-display text-[#e1e1ef]">{p.label}</span>
+                  <span className={`text-lg font-bold font-mono-tabular ${scoreTone}`}>
+                    {Math.round(p.score)}%
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#00e5ff] font-medium mt-0.5">{p.basis}</div>
+                <p className="text-xs text-[#bac9cc] mt-1.5 leading-snug">{p.desc}</p>
               </div>
-              <div className="text-[11px] text-sky-800 font-medium mt-0.5">{p.basis}</div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-snug">{p.desc}</p>
+              <div className="mt-3.5 w-full h-1.5 bg-[#282933] rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${barTone}`}
+                  style={{ width: `${Math.min(100, Math.max(4, p.score))}%` }}
+                />
+              </div>
             </div>
-            <div className="mt-3 w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full ${
-                  p.score >= 85
-                    ? 'bg-emerald-600'
-                    : p.score >= 70
-                    ? 'bg-sky-600'
-                    : 'bg-amber-600'
-                }`}
-                style={{ width: `${Math.min(100, Math.max(4, p.score))}%` }}
-              />
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Acoustic Telemetry & Pitch/Intonation Contour */}
       {(sampledContour.length > 0 || typeof report.energyDb === 'number') && (
-        <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-lg space-y-2.5">
+        <div className="p-4 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-              <Activity className="w-4 h-4 text-sky-600" />
+            <div className="flex items-center gap-1.5 font-bold font-display text-[#e1e1ef]">
+              <Activity className="w-4 h-4 text-[#00e5ff]" />
               <span>{copy.telemetryTitle}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-slate-600">
+            <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-[#bac9cc]">
               <span>
                 {copy.speechRateLabel}{' '}
-                <strong>{Math.round(report.speechRateWpm ?? report.metrics.speechRateValue)}</strong>{' '}
+                <strong className="text-[#e1e1ef]">{Math.round(report.speechRateWpm ?? report.metrics.speechRateValue)}</strong>{' '}
                 {report.metrics.speechRateUnit}
               </span>
               {typeof articulationRateValue === 'number' && Number.isFinite(articulationRateValue) && (
                 <span>
-                  {copy.articulationLabel} <strong>{Math.round(articulationRateValue)}</strong>{' '}
+                  {copy.articulationLabel} <strong className="text-[#e1e1ef]">{Math.round(articulationRateValue)}</strong>{' '}
                   {report.language === 'ja' ? 'moras/min' : 'syl/min'}
                 </span>
               )}
               {typeof report.energyDb === 'number' && (
                 <span>
-                  {copy.rmsEnergyLabel} <strong>{report.energyDb.toFixed(1)}</strong> dBFS
+                  {copy.rmsEnergyLabel} <strong className="text-[#c3f5ff]">{report.energyDb.toFixed(1)}</strong> dBFS
                 </span>
               )}
               {typeof f0StdSt === 'number' && Number.isFinite(f0StdSt) && (
                 <span>
-                  {copy.pitchSpreadLabel} <strong>{f0StdSt.toFixed(2)} ST</strong>
+                  {copy.pitchSpreadLabel} <strong className="text-[#c2ff77]">{f0StdSt.toFixed(2)} ST</strong>
                 </span>
               )}
               {sampledContour.length > 0 && (
                 <span>
                   {copy.f0RangeLabel}{' '}
-                  <strong>
+                  <strong className="text-[#e1e1ef]">
                     {Math.round(minPitch)}–{Math.round(maxPitch)} Hz
                   </strong>
                 </span>
               )}
               {typeof unplannedPauseCount === 'number' && Number.isFinite(unplannedPauseCount) && (
                 <span>
-                  {copy.unplannedPausesLabel} <strong>{unplannedPauseCount}</strong>
+                  {copy.unplannedPausesLabel} <strong className="text-[#ffb1c4]">{unplannedPauseCount}</strong>
                 </span>
               )}
             </div>
           </div>
 
           {typeof durationLatencySec === 'number' && durationLatencySec > 0.5 && (
-            <div className="px-2.5 py-1.5 bg-amber-50/80 border border-amber-200/80 rounded-md text-xs text-amber-900">
-              <strong>{copy.trailingLatencyTitle}</strong>{' '}
+            <div className="px-3 py-2 bg-[#b20055]/20 border border-[#ffb1c4]/35 rounded-lg text-xs text-[#ffc0cf]">
+              <strong className="text-[#ffb1c4]">{copy.trailingLatencyTitle}</strong>{' '}
               {copy.trailingLatencyBody(durationLatencySec.toFixed(1))}
             </div>
           )}
 
           {sampledContour.length > 0 && (
             <div
-              className="flex items-end gap-1 h-14 pt-2 px-1 bg-slate-950/50 rounded-md"
+              className="flex items-end gap-1 h-16 pt-2 px-2 pb-1 bg-[#11131c] border border-[#3b494c]/70 rounded-xl"
               aria-label={copy.pitchContourAria}
             >
               {sampledContour.map((hz, i) => {
@@ -1055,11 +1066,17 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                   15,
                   Math.min(100, Math.round(((hz - minPitch) / pitchRange) * 80 + 20))
                 );
+                const barColor =
+                  pct >= 80
+                    ? 'bg-[#ffb1c4]'
+                    : pct >= 55
+                    ? 'bg-[#c2ff77]'
+                    : 'bg-[#00e5ff]';
                 return (
                   <div
                     key={i}
                     title={`${Math.round(hz)} Hz`}
-                    className="flex-1 bg-sky-600 rounded-t-sm min-w-[2px]"
+                    className={`flex-1 ${barColor} rounded-t-sm min-w-[2px] opacity-90 hover:opacity-100 transition-opacity`}
                     style={{ height: `${pct}%` }}
                   />
                 );
@@ -1070,10 +1087,10 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       )}
 
       {/* Methodology Toggle */}
-      <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3.5 py-2.5 text-xs text-slate-600">
+      <div className="bg-[#0c0e17] border border-[#3b494c] rounded-xl px-4 py-2.5 text-xs text-[#bac9cc]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-medium text-slate-800">
-            <Info className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+          <div className="flex items-center gap-2 font-medium text-[#e1e1ef]">
+            <Info className="w-3.5 h-3.5 text-[#00e5ff] shrink-0" />
             <span>
               {report.mode === 'simultaneous'
                 ? copy.methodologySimultaneous
@@ -1083,30 +1100,30 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
           <button
             type="button"
             onClick={() => setShowMethodology(!showMethodology)}
-            className="text-sky-700 hover:text-sky-900 underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-[#00e5ff] hover:text-[#c3f5ff] underline underline-offset-2 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
           >
             {showMethodology ? copy.hideMethodology : copy.showMethodology}
           </button>
         </div>
         {showMethodology && (
-          <p className="mt-2 text-slate-600 leading-relaxed border-t border-slate-200 pt-2">
+          <p className="mt-2.5 text-[#bac9cc] leading-relaxed border-t border-[#3b494c]/70 pt-2.5">
             {copy.methodologyDetail}
           </p>
         )}
       </div>
 
       {/* Section B: Transcript Comparison */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h3 className="text-xs font-semibold text-slate-900">
+            <h3 className="text-xs font-bold font-display uppercase tracking-wider text-[#e1e1ef]">
               {copy.transcriptComparisonTitle}
             </h3>
             <button
               type="button"
               onClick={() => setShowOriginalTarget((prev) => !prev)}
               aria-expanded={showOriginalTarget}
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200/80 rounded-md transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#c3f5ff] hover:text-[#001f24] bg-[#00e5ff]/12 hover:bg-[#00e5ff] border border-[#00e5ff]/35 rounded-full transition-colors cursor-pointer"
             >
               <span>
                 {showOriginalTarget ? copy.hideOriginalTarget : copy.viewOriginalTarget}
@@ -1119,38 +1136,38 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#bac9cc]">
             <span className="inline-flex items-center gap-1">
-              <span className="text-slate-900 font-medium">{copy.legendTextSample}</span>
+              <span className="text-[#e1e1ef] font-medium">{copy.legendTextSample}</span>
               <span>{copy.legendMatched}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="underline decoration-amber-500 decoration-wavy underline-offset-2 text-amber-950 font-medium">
+              <span className="underline decoration-[#ffb1c4] decoration-wavy underline-offset-2 text-[#ffb1c4] font-medium">
                 {copy.legendSpokenSample}
               </span>
-              <span className="text-emerald-600 font-semibold">{copy.legendCorrectSample}</span>
+              <span className="text-[#c2ff77] font-semibold">{copy.legendCorrectSample}</span>
               <span>{copy.legendSubstituted(report.metrics.substitutedCount)}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="text-red-600 font-semibold">⌄</span>
-              <span className="text-red-600 font-semibold">{copy.legendWordSample}</span>
+              <span className="text-[#ffb4ab] font-semibold">⌄</span>
+              <span className="text-[#ffb4ab] font-semibold">{copy.legendWordSample}</span>
               <span>{copy.legendOmitted(report.metrics.omittedCount)}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="text-slate-400 line-through decoration-slate-500/70">
+              <span className="text-[#849396] line-through decoration-[#849396]/70">
                 {copy.legendExtraSample}
               </span>
               <span>{copy.legendAdded}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="text-indigo-400 italic">uh-</span>
+              <span className="text-[#c3f5ff] italic">uh-</span>
               <span>
                 {copy.legendSelfRepair}
                 {repairCount > 0 ? ` (${repairCount})` : ''}
               </span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="underline decoration-slate-400 decoration-dotted underline-offset-2">
+              <span className="underline decoration-[#849396] decoration-dotted underline-offset-2">
                 {copy.legendTextSample}
               </span>
               <span>{copy.legendSttNote(report.metrics.uncertainSttCount)}</span>
@@ -1158,17 +1175,17 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
           </div>
         </div>
 
-        <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+        <div className="p-4 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-3">
           {showOriginalTarget && (
-            <div className="p-2.5 bg-white border border-slate-200/80 rounded-md text-xs text-slate-700 leading-relaxed">
-              <span className="font-semibold text-slate-900">{copy.originalTargetLabel}</span>
-              <span>{report.targetText}</span>
+            <div className="p-3 bg-[#191b25] border border-[#3b494c] rounded-xl text-xs text-[#bac9cc] leading-relaxed">
+              <span className="font-semibold text-[#c3f5ff]">{copy.originalTargetLabel}</span>
+              <span className="text-[#e1e1ef]">{report.targetText}</span>
             </div>
           )}
 
-          <div className="max-h-[420px] overflow-y-auto text-[15px] leading-[2.8] text-slate-900 break-words">
+          <div className="max-h-[420px] overflow-y-auto transcript-scroll text-[15px] leading-[2.8] text-[#e1e1ef] break-words">
             {report.wordDiff.length === 0 ? (
-              <span className="text-xs text-slate-500">
+              <span className="text-xs text-[#bac9cc]">
                 {report.recognizedTranscript || copy.noSpokenWords}
               </span>
             ) : (
@@ -1199,16 +1216,16 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                           copy.tooltipSubstituted(tok.expectedWord || tok.word)
                         }
                         aria-label={copy.tooltipSubstituted(tok.expectedWord || tok.word)}
-                        className="inline bg-transparent border-0 p-0 m-0 text-inherit align-baseline cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-sm"
+                        className="inline bg-transparent border-0 p-0 m-0 text-inherit align-baseline cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00e5ff] rounded-sm"
                       >
-                        <ruby className="bg-amber-50 group-hover:bg-amber-100 rounded-sm px-0.5 transition-colors">
-                          <span className="text-amber-950 underline decoration-amber-500 decoration-wavy underline-offset-4">
+                        <ruby className="bg-[#b20055]/25 group-hover:bg-[#b20055]/45 rounded-sm px-1 transition-colors">
+                          <span className="text-[#ffc0cf] underline decoration-[#ffb1c4] decoration-wavy underline-offset-4">
                             {tok.word}
                           </span>
                           {hasExpected && (
                             <>
                               <rp>(</rp>
-                              <rt className="text-[11px] font-semibold text-emerald-600 leading-none select-none">
+                              <rt className="text-[11px] font-semibold text-[#c2ff77] leading-none select-none">
                                 {tok.expectedWord}
                               </rt>
                               <rp>)</rp>
@@ -1229,17 +1246,17 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                         onClick={() => handlePlayWordTts(tok.word)}
                         title={tok.explanation || copy.tooltipOmitted(tok.word)}
                         aria-label={copy.tooltipOmitted(tok.word)}
-                        className="inline bg-transparent border-0 p-0 m-0 text-inherit align-baseline cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-sm"
+                        className="inline bg-transparent border-0 p-0 m-0 text-inherit align-baseline cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ffb4ab] rounded-sm"
                       >
-                        <ruby className="px-0.5 rounded-sm group-hover:bg-red-50 transition-colors">
+                        <ruby className="px-0.5 rounded-sm group-hover:bg-[#93000a]/40 transition-colors">
                           <span
-                            className="text-red-600 font-semibold text-xs leading-none"
+                            className="text-[#ffb4ab] font-semibold text-xs leading-none"
                             aria-hidden="true"
                           >
                             ⌄
                           </span>
                           <rp>(</rp>
-                          <rt className="text-[11px] font-semibold text-red-600 leading-none select-none">
+                          <rt className="text-[11px] font-semibold text-[#ffb4ab] leading-none select-none">
                             {tok.word}
                           </rt>
                           <rp>)</rp>
@@ -1254,7 +1271,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                     <React.Fragment key={idx}>
                       {spacer}
                       <span
-                        className="text-slate-400 line-through decoration-slate-500/70"
+                        className="text-[#849396] line-through decoration-[#849396]/70"
                         title={tok.explanation || copy.tooltipExtra}
                       >
                         {tok.word}
@@ -1268,7 +1285,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                     <React.Fragment key={idx}>
                       {spacer}
                       <span
-                        className="text-indigo-400/90 italic"
+                        className="text-[#c3f5ff]/90 italic"
                         title={tok.explanation || copy.tooltipSelfRepair}
                       >
                         {tok.word}
@@ -1289,11 +1306,11 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                           title={tok.explanation || copy.tooltipSttUncertain}
                           className="align-baseline"
                         >
-                          <span className="text-slate-700 underline decoration-slate-400 decoration-dotted underline-offset-4">
+                          <span className="text-[#bac9cc] underline decoration-[#849396] decoration-dotted underline-offset-4">
                             {tok.word}
                           </span>
                           <rp>(</rp>
-                          <rt className="text-[10px] font-medium text-slate-500 leading-none select-none">
+                          <rt className="text-[10px] font-medium text-[#849396] leading-none select-none">
                             {tok.expectedWord}
                           </rt>
                           <rp>)</rp>
@@ -1301,7 +1318,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                       ) : (
                         <span
                           title={tok.explanation || copy.tooltipSttUncertain}
-                          className="text-slate-700 underline decoration-slate-400 decoration-dotted underline-offset-4"
+                          className="text-[#bac9cc] underline decoration-[#849396] decoration-dotted underline-offset-4"
                         >
                           {tok.word}
                         </span>
@@ -1313,7 +1330,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 return (
                   <React.Fragment key={idx}>
                     {spacer}
-                    <span className="text-slate-400 line-through decoration-slate-500/70">
+                    <span className="text-[#849396] line-through decoration-[#849396]/70">
                       {tok.word}
                     </span>
                   </React.Fragment>
@@ -1323,14 +1340,14 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
           </div>
 
           {replayAudioSrc ? (
-            <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800">
+            <div className="pt-3 border-t border-[#3b494c]/70 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#e1e1ef]">
                 {copy.replayYourRecording}
               </span>
-              <audio controls src={replayAudioSrc} className="h-8 max-w-[260px]" />
+              <audio controls src={replayAudioSrc} className="h-9 max-w-[260px]" />
             </div>
           ) : (
-            <div className="pt-2 border-t border-slate-200/70 text-xs text-slate-500">
+            <div className="pt-3 border-t border-[#3b494c]/70 text-xs text-[#849396]">
               {copy.recordingUnavailable}
             </div>
           )}
@@ -1342,9 +1359,9 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
         !isDiagnosticHardGate && (
           <div
             role="status"
-            className="p-3 bg-sky-50 border border-sky-200 rounded-lg flex items-center gap-2.5 text-xs text-sky-950"
+            className="p-3.5 bg-[#00e5ff]/10 border border-[#00e5ff]/35 rounded-xl flex items-center gap-2.5 text-xs text-[#c3f5ff]"
           >
-            <Loader2 className="w-4 h-4 animate-spin text-sky-600 shrink-0" />
+            <Loader2 className="w-4 h-4 animate-spin text-[#00e5ff] shrink-0" />
             <span>
               {report.coachingTier === 'telemetry'
                 ? copy.loadingTelemetryCoaching
@@ -1356,17 +1373,17 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       {report.coachingError && (
         <div
           role="status"
-          className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900"
+          className="p-3.5 bg-[#b20055]/20 border border-[#ffb1c4]/40 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-[#ffc0cf]"
         >
           <span className="min-w-0 flex-1">
-            <strong>{copy.geminiNoticeTitle}</strong> {report.coachingError}
+            <strong className="text-[#ffb1c4]">{copy.geminiNoticeTitle}</strong> {report.coachingError}
             {report.coachingStatus === 'failed' ? copy.showingDeterministicBelow : ''}
           </span>
           {onRetryCoaching && report.coachingStatus === 'failed' && (
             <button
               type="button"
               onClick={onRetryCoaching}
-              className="px-2.5 py-1 text-xs font-semibold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 rounded-md cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 text-xs font-bold bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] rounded-full cursor-pointer whitespace-nowrap shrink-0"
             >
               {copy.retryAiCoaching}
             </button>
@@ -1375,12 +1392,12 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       )}
 
       {(report.encouragement || report.audioCoaching?.encouragement) && !isDiagnosticHardGate && (
-        <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-lg text-xs text-emerald-950 leading-relaxed space-y-1">
+        <div className="p-4 bg-[#92e700]/10 border border-[#92e700]/35 rounded-xl text-xs text-[#e1e1ef] leading-relaxed space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <strong className="text-emerald-900">{copy.coachEncouragementTitle}</strong>
+            <strong className="text-[#c2ff77] font-display text-sm">{copy.coachEncouragementTitle}</strong>
             <div className="flex flex-wrap items-center gap-2">
               {report.coachingSource && report.coachingSource !== 'deterministic_baseline' && (
-                <span className="text-[11px] font-medium text-emerald-800/80">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#0c0e17]/70 border border-[#92e700]/30 text-[11px] font-mono-tabular text-[#c2ff77]">
                   {report.coachingSource.startsWith('gemini_native_audio')
                     ? copy.sourceNativeAudio
                     : report.coachingSource.startsWith('gemini_telemetry')
@@ -1392,22 +1409,22 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 <button
                   type="button"
                   onClick={onRetryCoaching}
-                  className="px-2 py-0.5 text-[11px] font-semibold bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded cursor-pointer whitespace-nowrap"
+                  className="px-3 py-1 text-[11px] font-bold bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] rounded-full cursor-pointer whitespace-nowrap"
                 >
                   {copy.regenerateInLocale}
                 </button>
               )}
             </div>
           </div>
-          <p>{report.encouragement || report.audioCoaching?.encouragement}</p>
+          <p className="text-[#e1e1ef]">{report.encouragement || report.audioCoaching?.encouragement}</p>
         </div>
       )}
 
       {(report.rhythm_and_intonation_notes?.length ||
         report.audioCoaching?.rhythm_and_intonation_notes?.length) ? (
-        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
-          <h3 className="text-xs font-semibold text-slate-900">{copy.rhythmNotesTitle}</h3>
-          <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
+        <div className="p-4 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-2">
+          <h3 className="text-xs font-bold font-display uppercase tracking-wider text-[#c3f5ff]">{copy.rhythmNotesTitle}</h3>
+          <ul className="list-disc list-inside text-xs text-[#e1e1ef] space-y-1.5 leading-relaxed">
             {(
               report.rhythm_and_intonation_notes ||
               report.audioCoaching?.rhythm_and_intonation_notes ||
@@ -1420,24 +1437,24 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       ) : null}
 
       {report.pronunciationFeedback?.length > 0 && (
-        <div className="space-y-2.5">
-          <h3 className="text-xs font-semibold text-slate-900">
+        <div className="space-y-3">
+          <h3 className="text-xs font-bold font-display uppercase tracking-wider text-[#e1e1ef]">
             {copy.pronunciationCoachingTitle}
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {report.pronunciationFeedback.map((item, idx) => (
               <div
                 key={idx}
-                className="p-3.5 bg-white border border-slate-200 rounded-lg flex flex-col justify-between gap-2"
+                className="p-4 bg-[#191b25] border border-[#3b494c] hover:border-[#00e5ff]/50 rounded-xl flex flex-col justify-between gap-3 transition-colors"
               >
                 <div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-baseline gap-2">
-                      <span className="text-sm font-bold text-slate-900">
+                      <span className="text-base font-bold font-display text-[#e1e1ef]">
                         {item.targetWord}
                       </span>
                       {item.readingOrIpa && (
-                        <span className="text-xs font-mono-tabular text-sky-700">
+                        <span className="text-xs font-mono-tabular text-[#00e5ff]">
                           {item.readingOrIpa}
                         </span>
                       )}
@@ -1447,12 +1464,12 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                         type="button"
                         onClick={() => handlePlayWordTts(item.targetWord)}
                         disabled={playingWord === item.targetWord}
-                        className="flex items-center gap-1 px-2 py-1 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0"
                       >
                         {playingWord === item.targetWord ? (
-                          <Loader2 className="w-3 h-3 animate-spin text-sky-600" />
+                          <Loader2 className="w-3 h-3 animate-spin text-[#00e5ff]" />
                         ) : (
-                          <Volume2 className="w-3 h-3 text-sky-600" />
+                          <Volume2 className="w-3 h-3 text-[#00e5ff]" />
                         )}
                         <span>{copy.hearModel}</span>
                       </button>
@@ -1461,24 +1478,25 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
                           type="button"
                           onClick={onReplayOriginalSegment}
                           title={copy.hearInVideoClipTitle}
-                          className="flex items-center gap-1 px-2 py-1 text-xs font-medium bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#00e5ff]/12 hover:bg-[#00e5ff]/25 text-[#c3f5ff] border border-[#00e5ff]/35 rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <Play className="w-3 h-3 text-sky-600" />
+                          <Play className="w-3 h-3 text-[#00e5ff] fill-current" />
                           <span>{copy.hearInVideoClip}</span>
                         </button>
                       )}
                     </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {item.category} · {copy.priorityLabel} {severityLabel(item.severity)}
+                  <div className="text-[11px] text-[#bac9cc] mt-1">
+                    {item.category} · {copy.priorityLabel}{' '}
+                    <span className="text-[#ffb1c4] font-semibold">{severityLabel(item.severity)}</span>
                   </div>
-                  <p className="text-xs text-slate-700 mt-1.5">
-                    <strong className="text-slate-900">{copy.observedLabel}</strong>
+                  <p className="text-xs text-[#bac9cc] mt-2 leading-relaxed">
+                    <strong className="text-[#e1e1ef]">{copy.observedLabel}</strong>
                     {item.observedIssue}
                   </p>
                 </div>
-                <div className="p-2 bg-sky-50/70 border border-sky-100 rounded text-xs text-sky-950">
-                  <strong>{copy.howToAdjustLabel}</strong>
+                <div className="p-2.5 bg-[#00e5ff]/10 border border-[#00e5ff]/25 rounded-lg text-xs text-[#e1e1ef] leading-relaxed">
+                  <strong className="text-[#c3f5ff]">{copy.howToAdjustLabel}</strong>
                   {item.actionableTip}
                 </div>
               </div>
@@ -1490,46 +1508,46 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
       {/* 1-1-1 Phrase-Build Guided Retry Drill */}
       {report.overallScore > 0 &&
         (report.pronunciationFeedback?.length > 0 || retryChunk) && (
-          <div className="p-3.5 bg-sky-50/70 border border-sky-200/80 rounded-lg space-y-2 text-xs text-sky-950">
+          <div className="p-4 bg-[#00e5ff]/8 border border-[#00e5ff]/30 rounded-xl space-y-2.5 text-xs text-[#e1e1ef]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold">{copy.drillTitle}</span>
+              <span className="font-bold font-display text-sm text-[#c3f5ff]">{copy.drillTitle}</span>
               {onReplayOriginalSegment && (
                 <button
                   type="button"
                   onClick={onReplayOriginalSegment}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-sky-100 text-sky-900 border border-sky-200 rounded font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#00e5ff]/40 rounded-full font-semibold cursor-pointer transition-colors"
                 >
-                  <Play className="w-3 h-3 text-sky-600" />
+                  <Play className="w-3 h-3 text-[#00e5ff] fill-current" />
                   <span>{copy.hearInVideoClip}</span>
                 </button>
               )}
             </div>
-            <p className="text-sky-900/90 leading-relaxed">
-              <strong>{copy.drillWhyTitle}</strong> {copy.drillWhyBody}
+            <p className="text-[#bac9cc] leading-relaxed">
+              <strong className="text-[#e1e1ef]">{copy.drillWhyTitle}</strong> {copy.drillWhyBody}
             </p>
-            <ol className="list-decimal list-inside space-y-1 text-sky-900 leading-relaxed">
+            <ol className="list-decimal list-inside space-y-1.5 text-[#e1e1ef] leading-relaxed">
               <li>
-                <strong>{copy.drillStep1Title}</strong> {copy.drillStep1Prefix}
+                <strong className="text-[#c3f5ff]">{copy.drillStep1Title}</strong> {copy.drillStep1Prefix}
                 {topDrillWord ? (
                   <>
                     {' '}
-                    (<span className="font-semibold">"{topDrillWord}"</span>)
+                    (<span className="font-semibold text-[#c2ff77]">"{topDrillWord}"</span>)
                   </>
                 ) : null}{' '}
                 {copy.drillStep1Suffix}
               </li>
               <li>
-                <strong>{copy.drillStep2Title}</strong> {copy.drillStep2Prefix}
+                <strong className="text-[#c3f5ff]">{copy.drillStep2Title}</strong> {copy.drillStep2Prefix}
                 {retryChunk ? (
                   <>
                     {' '}
-                    (<span className="font-semibold">"{retryChunk}"</span>)
+                    (<span className="font-semibold text-[#c2ff77]">"{retryChunk}"</span>)
                   </>
                 ) : null}{' '}
                 {copy.drillStep2Suffix}
               </li>
               <li>
-                <strong>{copy.drillStep3Title}</strong> {copy.drillStep3Body}
+                <strong className="text-[#c3f5ff]">{copy.drillStep3Title}</strong> {copy.drillStep3Body}
               </li>
             </ol>
           </div>
@@ -1537,10 +1555,10 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
 
       {/* Section D: Personalized Improvement Suggestions */}
       {report.improvementSuggestions?.length > 0 && (
-        <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h3 className="text-xs font-semibold text-slate-900">{copy.nextStepsTitle}</h3>
-            <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
+        <div className="pt-4 border-t border-[#3b494c]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <h3 className="text-xs font-bold font-display uppercase tracking-wider text-[#c3f5ff]">{copy.nextStepsTitle}</h3>
+            <ul className="list-disc list-inside text-xs text-[#bac9cc] space-y-1 leading-relaxed">
               {report.improvementSuggestions.map((sug, i) => (
                 <li key={i}>{sug}</li>
               ))}
@@ -1551,7 +1569,7 @@ export const PerformanceReport: React.FC<PerformanceReportProps> = ({
             type="button"
             onClick={onRetryPractice}
             disabled={!onRetryPractice}
-            className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+            className="echo-primary flex items-center gap-2 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{copy.applyAndShadowAgain}</span>

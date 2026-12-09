@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   FolderOpen,
+  Link2,
   Loader2,
   RefreshCw,
   Server,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import logoImg from './assets/logo.png';
 import { extractYouTubeId } from './utils/youtube';
@@ -206,6 +210,13 @@ export default function App() {
   const [transcriptProgressMsg, setTranscriptProgressMsg] = useState<string | null>(null);
   const [transcriptProgressPct, setTranscriptProgressPct] = useState<number>(20);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const transcriptPollTokenRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      transcriptPollTokenRef.current += 1;
+    };
+  }, []);
 
   // Playback & Sync State
   const playerHandleRef = useRef<YouTubePlayerHandle | null>(null);
@@ -415,9 +426,121 @@ export default function App() {
       return;
     }
 
+    const pollToken = transcriptPollTokenRef.current + 1;
+    transcriptPollTokenRef.current = pollToken;
+
     setIsLoadingTranscript(true);
     setTranscriptProgressMsg('Checking SQLite cache & preparing Gemini YouTube analysis...');
     setTranscriptProgressPct(18);
+
+    const formatElapsed = (sec?: number) => {
+      if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 1) return '';
+      const mins = Math.floor(sec / 60);
+      const rem = Math.floor(sec % 60);
+      return mins > 0 ? ` (${mins}m ${String(rem).padStart(2, '0')}s)` : ` (${rem}s)`;
+    };
+
+    const formatJobMessage = (payload: any) => {
+      const baseMsg =
+        typeof payload?.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : 'Transcribing YouTube audio with Gemini...';
+      const titlePrefix =
+        typeof payload?.title === 'string' &&
+        payload.title.trim() &&
+        !payload.title.startsWith('YouTube Video (') &&
+        !baseMsg.includes(payload.title)
+          ? `“${payload.title.trim()}” — `
+          : '';
+      return `${titlePrefix}${baseMsg}${formatElapsed(payload?.elapsedSec)}`;
+    };
+
+    const pollTranscriptJobUntilDone = async (targetVideoId: string): Promise<VideoMaterial> => {
+      const POLL_INTERVAL_MS = 3000;
+      const MAX_POLL_DURATION_MS = 20 * 60 * 1000; // 20 minutes max for very long High-Thinking podcasts
+      const MAX_CONSECUTIVE_TRANSIENT_ERRORS = 8;
+      const startedWaitingAt = Date.now();
+      let consecutiveTransientErrors = 0;
+
+      while (Date.now() - startedWaitingAt < MAX_POLL_DURATION_MS) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+        if (transcriptPollTokenRef.current !== pollToken) {
+          throw new Error('__POLL_CANCELLED__');
+        }
+
+        try {
+          const statusRes = await fetch(
+            `/api/transcript/status/${encodeURIComponent(targetVideoId)}`,
+            { cache: 'no-store' }
+          );
+          const statusContentType = statusRes.headers.get('content-type') || '';
+
+          if (!statusContentType.includes('application/json')) {
+            consecutiveTransientErrors += 1;
+            if (consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+              throw new Error(
+                'Lost connection to the server while checking transcript progress. Refresh the page to see if generation finished.'
+              );
+            }
+            continue;
+          }
+
+          const statusData = await statusRes.json();
+          if (statusRes.status === 404 && statusData?.status === 'not_found') {
+            throw new Error(
+              'The background transcript job could not be found (the server may have restarted). Please try importing again.'
+            );
+          }
+          if (!statusRes.ok && statusData?.status !== 'error') {
+            consecutiveTransientErrors += 1;
+            if (consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+              throw new Error(
+                statusData?.error ||
+                  statusData?.detail ||
+                  'Failed to check transcript generation status.'
+              );
+            }
+            continue;
+          }
+
+          consecutiveTransientErrors = 0;
+
+          if (statusData?.status === 'complete' && statusData.video) {
+            setTranscriptProgressPct(100);
+            setTranscriptProgressMsg('Shadowing transcript ready.');
+            return statusData.video as VideoMaterial;
+          }
+
+          if (statusData?.status === 'error') {
+            throw new Error(
+              statusData.error ||
+                statusData.message ||
+                'Failed to generate transcript from YouTube video.'
+            );
+          }
+
+          if (typeof statusData?.progress === 'number') {
+            setTranscriptProgressPct(Math.max(18, Math.min(96, Math.round(statusData.progress))));
+          }
+          setTranscriptProgressMsg(formatJobMessage(statusData));
+        } catch (pollErr: any) {
+          if (pollErr?.message === '__POLL_CANCELLED__') throw pollErr;
+          // Distinguish hard job errors from transient network hiccups
+          const isNetworkError =
+            pollErr instanceof TypeError ||
+            /network|fetch|failed to fetch|load failed/i.test(String(pollErr?.message || ''));
+          if (isNetworkError && consecutiveTransientErrors < MAX_CONSECUTIVE_TRANSIENT_ERRORS) {
+            consecutiveTransientErrors += 1;
+            continue;
+          }
+          throw pollErr;
+        }
+      }
+
+      throw new Error(
+        'Transcript generation is still taking longer than expected. Refresh in a couple of minutes to check if it finished caching.'
+      );
+    };
 
     try {
       const response = await fetch('/api/transcript/fetch', {
@@ -427,7 +550,7 @@ export default function App() {
           urlOrId: extractedId,
           preferredLanguage: preferredFetchLang,
           thinkingLevel: youtubeThinkingLevel,
-          stream: true,
+          async: true,
         }),
       });
 
@@ -540,7 +663,6 @@ export default function App() {
         while (true) {
           const { value, done } = await reader.read();
           if (done) {
-            // Flush trailing non-newline-terminated NDJSON event (C03)
             const tail = buffer + decoder.decode();
             if (tail.trim()) {
               await processNdjsonLine(tail);
@@ -555,7 +677,12 @@ export default function App() {
           }
         }
         if (!completed) {
-          throw new Error('The transcript stream ended before completion. Try again.');
+          // Stream dropped mid-generation: seamlessly switch to polling the background job
+          const recoveredVideo = await pollTranscriptJobUntilDone(extractedId);
+          const updatedCustom = await saveMaterialToApi(recoveredVideo);
+          setCustomVideos(updatedCustom);
+          handleLoadVideoMaterial(recoveredVideo);
+          setUrlInput('');
         }
       } else {
         if (!contentType.includes('application/json')) {
@@ -564,20 +691,41 @@ export default function App() {
           );
         }
         const data = await response.json();
-        if (!data.video) {
-          throw new Error(data.error || 'Could not generate video transcript.');
+
+        let finalVideo: VideoMaterial | null = null;
+        if (data?.status === 'processing') {
+          if (typeof data.progress === 'number') {
+            setTranscriptProgressPct(Math.max(18, Math.round(data.progress)));
+          }
+          setTranscriptProgressMsg(formatJobMessage(data));
+          finalVideo = await pollTranscriptJobUntilDone(data.videoId || extractedId);
+        } else if (data?.status === 'error') {
+          throw new Error(
+            data.error || data.message || 'Could not generate video transcript.'
+          );
+        } else if (data?.video) {
+          finalVideo = data.video as VideoMaterial;
         }
-        const updatedCustom = await saveMaterialToApi(data.video);
+
+        if (!finalVideo) {
+          throw new Error(data?.error || 'Could not generate video transcript.');
+        }
+
+        setTranscriptProgressPct(100);
+        const updatedCustom = await saveMaterialToApi(finalVideo);
         setCustomVideos(updatedCustom);
-        handleLoadVideoMaterial(data.video);
+        handleLoadVideoMaterial(finalVideo);
         setUrlInput('');
       }
     } catch (err: any) {
+      if (err?.message === '__POLL_CANCELLED__') return;
       setUrlError(err?.message || 'Failed to generate transcript from YouTube video.');
     } finally {
-      setIsLoadingTranscript(false);
-      setTranscriptProgressMsg(null);
-      setTranscriptProgressPct(0);
+      if (transcriptPollTokenRef.current === pollToken) {
+        setIsLoadingTranscript(false);
+        setTranscriptProgressMsg(null);
+        setTranscriptProgressPct(0);
+      }
     }
   };
 
@@ -1209,8 +1357,8 @@ export default function App() {
 
       <header className="echo-header">
         <a href="#home" className="echo-brand">
-          <img src={logoImg} alt="" className="w-7 h-7 rounded-md object-contain" />
-          <span>EchoLearning</span>
+          <img src={logoImg} alt="" className="w-8 h-8 shrink-0 object-contain" />
+          <span className="truncate">EchoLearning</span>
         </a>
 
         <nav aria-label="Main navigation">
@@ -1248,12 +1396,16 @@ export default function App() {
               setShowGeminiStatus(true);
             }}
             aria-label="Gemini Cloud API status"
-            className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800/70 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+            className={`px-3.5 py-1.5 rounded-full border transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+              geminiConfigured === false
+                ? 'bg-[#b20055]/25 border-[#ffb1c4]/45 text-[#ffb1c4] hover:bg-[#b20055]/35'
+                : 'bg-[#282933] border-[#3b494c] text-[#e1e1ef] hover:border-[#00e5ff]/60 hover:bg-[#32343f]'
+            }`}
           >
             <Sparkles
               aria-hidden="true"
               className={`w-4 h-4 ${
-                geminiConfigured === false ? 'text-amber-400' : 'text-sky-400'
+                geminiConfigured === false ? 'text-[#ffb1c4]' : 'text-[#00e5ff]'
               }`}
             />
             <span className="status-label font-semibold text-xs">
@@ -1273,17 +1425,21 @@ export default function App() {
           aria-labelledby="gemini-status-title"
           onCancel={() => setShowGeminiStatus(false)}
         >
-          <h2 id="gemini-status-title" className="text-lg font-bold flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-sky-400" />
+          <h2 id="gemini-status-title" className="text-lg font-bold font-display flex items-center gap-2 text-[#e1e1ef]">
+            <span className="w-8 h-8 rounded-xl bg-[#00e5ff]/15 border border-[#00e5ff]/40 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-[#00e5ff]" />
+            </span>
             <span>{uiCopy.geminiStatusTitle[localeIndex]}</span>
           </h2>
-          <div className="space-y-3 mt-2 text-xs sm:text-sm">
-            <div className="p-3 rounded-lg bg-[#151925] border border-[#525a6d] space-y-1.5">
+          <div className="space-y-3 mt-3 text-xs sm:text-sm">
+            <div className="p-3.5 rounded-xl bg-[#0c0e17] border border-[#3b494c] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[#b8c1d4]">Server API Key Status</span>
+                <span className="text-[#bac9cc]">Server API Key Status</span>
                 <span
-                  className={`font-semibold ${
-                    geminiConfigured ? 'text-emerald-400' : 'text-amber-400'
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    geminiConfigured
+                      ? 'bg-[#92e700]/15 text-[#c2ff77] border-[#92e700]/40'
+                      : 'bg-[#b20055]/25 text-[#ffb1c4] border-[#ffb1c4]/40'
                   }`}
                 >
                   {geminiConfigured
@@ -1291,44 +1447,44 @@ export default function App() {
                     : 'Not Configured'}
                 </span>
               </div>
-              <p className="text-xs text-[#b8c1d4] leading-relaxed">
+              <p className="text-xs text-[#bac9cc] leading-relaxed">
                 For security, API keys are loaded strictly server-side from{' '}
-                <code>GEMINI_API_KEY</code> (or <code>GOOGLE_API_KEY</code>) via Google AI Studio{' '}
-                <strong>Settings &gt; Secrets</strong> or your local <code>.env</code> file, and are never entered in or exposed to the browser.
+                <code className="text-[#c3f5ff]">GEMINI_API_KEY</code> (or <code className="text-[#c3f5ff]">GOOGLE_API_KEY</code>) via Google AI Studio{' '}
+                <strong className="text-[#e1e1ef]">Settings &gt; Secrets</strong> or your local <code className="text-[#c3f5ff]">.env</code> file, and are never entered in or exposed to the browser.
               </p>
             </div>
 
-            <div className="p-3 rounded-lg bg-[#151925] border border-[#525a6d] space-y-1 font-mono-tabular text-xs">
-              <div className="text-[#b8c1d4] font-sans font-semibold mb-1">
+            <div className="p-3.5 rounded-xl bg-[#0c0e17] border border-[#3b494c] space-y-1.5 font-mono-tabular text-xs">
+              <div className="text-[#00e5ff] font-sans font-semibold text-[11px] uppercase tracking-wider mb-1">
                 Active Gemini Cloud Model Routing
               </div>
-              <div>
-                YouTube &amp; Audio Coaching:{' '}
-                <strong className="text-[#eef1fa]">
+              <div className="text-[#bac9cc] flex items-center justify-between gap-2">
+                <span>YouTube &amp; Audio Coaching</span>
+                <strong className="text-[#e1e1ef]">
                   {systemStatus?.models?.youtube || 'gemini-4-hydrogen'}
                 </strong>
               </div>
-              <div>
-                Live Voice Recognition:{' '}
-                <strong className="text-[#eef1fa]">
+              <div className="text-[#bac9cc] flex items-center justify-between gap-2">
+                <span>Live Voice Recognition</span>
+                <strong className="text-[#e1e1ef]">
                   {systemStatus?.models?.liveAsr || 'gemini-3.5-transcribe-live'}
                 </strong>
               </div>
-              <div>
-                Dictionary &amp; Furigana:{' '}
-                <strong className="text-[#eef1fa]">
+              <div className="text-[#bac9cc] flex items-center justify-between gap-2">
+                <span>Dictionary &amp; Furigana</span>
+                <strong className="text-[#e1e1ef]">
                   {systemStatus?.models?.dictionary || 'gemini-3.1-flash-lite'}
                 </strong>
               </div>
             </div>
           </div>
-          <div className="flex flex-wrap justify-end gap-2 mt-4">
+          <div className="flex flex-wrap justify-end gap-2 mt-5">
             <button
               type="button"
               onClick={() => void loadSystemStatus()}
-              className="px-3.5 py-2 text-xs bg-slate-800 text-slate-200 rounded-lg cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-2 text-xs bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] rounded-full cursor-pointer flex items-center gap-1.5"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5 text-[#00e5ff]" />
               <span>Refresh</span>
             </button>
             <button
@@ -1358,30 +1514,46 @@ export default function App() {
 
       <main className="echo-main" id="main-content" tabIndex={-1}>
         {storageError && (
-          <p className="echo-error mb-3" role="alert">
+          <p className="echo-error mb-3 px-4 py-2.5 rounded-xl bg-[#93000a]/30 border border-[#ffb4ab]/35" role="alert">
             {storageError}
           </p>
         )}
 
         {/* HOME PAGE */}
         {(activeTab === 'home' || (activeTab === 'studio' && !currentVideo && !latestReport)) && (
-          <div className="space-y-8">
+          <div className="space-y-10">
             <section className="echo-home">
               <h1>{uiCopy.homeTitle[localeIndex]}</h1>
               <p>{uiCopy.homeDesc[localeIndex]}</p>
 
-              <form className="echo-panel echo-import" onSubmit={handleUrlSubmit}>
-                <label htmlFor="video-url">{uiCopy.urlLabel[localeIndex]}</label>
-                <input
-                  id="video-url"
-                  value={urlInput}
-                  onChange={(event) => setUrlInput(event.target.value)}
-                  placeholder="https://youtu.be/..."
-                  required
-                  disabled={isLoadingTranscript}
-                />
+              <form className="echo-panel echo-import stitch-glow-cyan" onSubmit={handleUrlSubmit}>
+                <div className="space-y-1.5">
+                  <label htmlFor="video-url">{uiCopy.urlLabel[localeIndex]}</label>
+                  <div className="relative flex items-center">
+                    <Link2 className="w-4 h-4 text-[#00e5ff] absolute left-3.5 pointer-events-none" />
+                    <input
+                      id="video-url"
+                      value={urlInput}
+                      onChange={(event) => setUrlInput(event.target.value)}
+                      placeholder="https://youtu.be/..."
+                      required
+                      disabled={isLoadingTranscript}
+                      className="pl-10 pr-10 py-3 text-sm bg-[#0c0e17] border border-[#3b494c] rounded-xl text-[#e1e1ef] placeholder:text-[#849396]"
+                    />
+                    {urlInput && !isLoadingTranscript && (
+                      <button
+                        type="button"
+                        onClick={() => setUrlInput('')}
+                        aria-label="Clear URL"
+                        className="absolute right-2.5 p-1.5 rounded-full text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#282933] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-                <div className="echo-choice" role="group" aria-label="Content language">
+                <div className="echo-choice grid grid-cols-1 sm:grid-cols-2" role="group" aria-label="Content language">
                   {(['ja', 'en'] as const).map((language) => (
                     <button
                       key={language}
@@ -1389,15 +1561,15 @@ export default function App() {
                       aria-pressed={preferredFetchLang === language}
                       disabled={isLoadingTranscript}
                       onClick={() => setPreferredFetchLang(language)}
-                      className="cursor-pointer text-xs sm:text-sm"
+                      className="cursor-pointer text-xs sm:text-sm flex items-center justify-center gap-2 py-2.5"
                     >
-                      {language === 'ja' ? '日本語コンテンツ' : 'English Content'}
+                      <span>{language === 'ja' ? '日本語コンテンツ' : 'English Content'}</span>
                     </button>
                   ))}
                 </div>
 
                 {/* Gemini YouTube Analysis Depth (thinking_level) */}
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
                   <label htmlFor="thinking-level-select" className="shrink-0">
                     {uiCopy.thinkingLabel[localeIndex]}
                   </label>
@@ -1423,25 +1595,25 @@ export default function App() {
                   </div>
                 </div>
                 {geminiConfigured === false && (
-                  <p role="status" className="echo-error">
+                  <p role="status" className="echo-error px-3 py-2 rounded-xl bg-[#93000a]/25 border border-[#ffb4ab]/35">
                     Server GEMINI_API_KEY is not configured. Add GEMINI_API_KEY under Google AI Studio Settings &gt; Secrets (or .env locally) before importing new videos.
                   </p>
                 )}
 
                 {isLoadingTranscript && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5 pt-1">
                     <div role="status" className="echo-progress justify-between">
                       <span className="flex items-center gap-2 min-w-0">
-                        <Loader2 className="size-4 animate-spin shrink-0" />
+                        <Loader2 className="size-4 animate-spin text-[#00e5ff] shrink-0" />
                         <span className="truncate">{transcriptProgressMsg}</span>
                       </span>
-                      <span className="font-mono-tabular shrink-0">
+                      <span className="font-mono-tabular font-semibold text-[#00e5ff] shrink-0">
                         {transcriptProgressPct}%
                       </span>
                     </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div className="w-full h-2 bg-[#0c0e17] border border-[#3b494c]/70 rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-sky-400 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-[#00e5ff] to-[#c2ff77] rounded-full transition-all duration-300"
                         style={{ width: `${Math.max(8, transcriptProgressPct)}%` }}
                       />
                     </div>
@@ -1449,62 +1621,70 @@ export default function App() {
                 )}
 
                 {urlError && (
-                  <p role="alert" className="echo-error">
+                  <p role="alert" className="echo-error px-3 py-2 rounded-xl bg-[#93000a]/25 border border-[#ffb4ab]/35">
                     {urlError}
                   </p>
                 )}
 
                 <button
-                  className="echo-primary cursor-pointer text-sm"
+                  className="echo-primary cursor-pointer text-sm py-3 font-bold tracking-tight flex items-center justify-center gap-2"
                   type="submit"
                   disabled={isLoadingTranscript}
                 >
-                  {uiCopy.generateBtn[localeIndex]}
+                  <Sparkles className="w-4 h-4" />
+                  <span>{uiCopy.generateBtn[localeIndex]}</span>
                 </button>
               </form>
             </section>
 
             {/* Saved Shadowing Materials Library (Generate Now, Practice Later) */}
             {customVideos.length > 0 && (
-              <section className="max-w-3xl mx-auto space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-white text-[#ffffff]! flex items-center gap-2">
-                    <FolderOpen className="w-4 h-4 text-sky-400" />
+              <section className="max-w-3xl mx-auto space-y-4">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h2 className="text-base font-bold font-display text-[#e1e1ef] flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-[#00e5ff]" />
                     <span>{uiCopy.savedTitle[localeIndex]}</span>
                   </h2>
                   <button
                     type="button"
                     onClick={async () => setCustomVideos(await fetchMaterialsFromApi())}
-                    className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-1 rounded-full bg-[#191b25] border border-[#3b494c] hover:border-[#00e5ff]/60 text-xs text-[#bac9cc] hover:text-[#e1e1ef] flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw className="w-3 h-3 text-[#00e5ff]" />
                     <span>Refresh</span>
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {customVideos.map((video) => (
                     <div
                       key={video.videoId}
-                      className="echo-panel flex items-start justify-between gap-3 hover:border hover:border-sky-400/50 transition-colors"
+                      className="bg-[#191b25] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:bg-[#1d1f29] rounded-2xl p-4 flex items-start justify-between gap-3 transition-all group"
                     >
                       <button
                         type="button"
                         disabled={isLoadingTranscript}
                         onClick={() => handleOpenSavedMaterial(video)}
-                        className="text-left min-w-0 flex-1 space-y-1 cursor-pointer"
+                        className="text-left min-w-0 flex-1 space-y-2 cursor-pointer"
                       >
-                        <div className="text-xs text-slate-400 flex items-center gap-2">
-                          <span className="uppercase font-semibold text-sky-400">
+                        <div className="text-xs text-[#bac9cc] flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide border ${
+                              video.language === 'ja'
+                                ? 'bg-[#92e700]/15 text-[#c2ff77] border-[#92e700]/40'
+                                : 'bg-[#00e5ff]/15 text-[#c3f5ff] border-[#00e5ff]/40'
+                            }`}
+                          >
                             {video.language === 'ja' ? 'JA 日本語' : 'EN'}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{video.segments?.length || 0} lines</span>
+                          <span className="font-mono-tabular text-[11px] text-[#bac9cc]">
+                            {video.segments?.length || 0} lines
+                          </span>
                         </div>
-                        <div className="text-sm font-bold text-white text-[#ffffff]! line-clamp-2 break-words">
+                        <div className="text-sm font-bold font-display text-[#e1e1ef] group-hover:text-[#c3f5ff] transition-colors line-clamp-2 break-words">
                           {video.title}
                         </div>
-                        <div className="text-xs text-slate-400 truncate">
+                        <div className="text-xs text-[#bac9cc] truncate">
                           {video.channel}
                         </div>
                       </button>
@@ -1515,7 +1695,7 @@ export default function App() {
                         onClick={async () =>
                           setCustomVideos(await deleteMaterialFromApi(video.videoId))
                         }
-                        className="p-1.5 text-slate-400 hover:text-red-400 rounded-lg cursor-pointer shrink-0"
+                        className="p-2 text-[#bac9cc] hover:text-[#ffb4ab] hover:bg-[#93000a]/30 rounded-full transition-colors cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1533,27 +1713,39 @@ export default function App() {
             <p role="status" className="echo-progress">
               The original material is unavailable. You can still review this report.
             </p>
-            <PerformanceReport report={latestReport} />
+            <PerformanceReport report={latestReport} locale={locale} />
           </section>
         )}
 
         {/* PRACTICE STUDIO */}
         {activeTab === 'studio' && currentVideo && (
           <div className="space-y-4">
-            {/* Video Metadata */}
-            <div className="flex flex-wrap items-start justify-between gap-2 px-1 text-xs text-[#b8c1d4]">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <h1 className="echo-video-title text-[#eef1fa] break-words">
+            {/* Video Metadata Header Card */}
+            <div className="bg-[#1d1f29] border border-[#3b494c] rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <h1 className="echo-video-title text-[#e1e1ef] break-words mb-0">
                   {currentVideo.title}
                 </h1>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>{currentVideo.channel}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#bac9cc]">
+                  <span className="font-medium text-[#e1e1ef]">{currentVideo.channel}</span>
+                  <span aria-hidden="true" className="text-[#3b494c]">·</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                      currentVideo.language === 'ja'
+                        ? 'bg-[#92e700]/15 text-[#c2ff77] border-[#92e700]/35'
+                        : 'bg-[#00e5ff]/15 text-[#c3f5ff] border-[#00e5ff]/35'
+                    }`}
+                  >
                     {currentVideo.language === 'ja' ? 'Japanese (日本語)' : 'English (EN)'}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{currentVideo.level}</span>
+                  {currentVideo.level && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#282933] text-[#e1e1ef] border border-[#3b494c]">
+                      {currentVideo.level}
+                    </span>
+                  )}
+                  <span className="font-mono-tabular text-[11px] text-[#bac9cc]">
+                    {currentVideo.segments.length} segments
+                  </span>
                 </div>
               </div>
             </div>
@@ -1642,7 +1834,7 @@ export default function App() {
                 {evaluationError && (
                   <div
                     role="alert"
-                    className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700"
+                    className="p-3.5 bg-[#93000a]/30 border border-[#ffb4ab]/40 rounded-xl text-xs text-[#ffb4ab]"
                   >
                     {evaluationError}
                   </div>
@@ -1789,24 +1981,24 @@ export default function App() {
 
         {/* SETTINGS */}
         {activeTab === 'settings' && (
-          <section className="space-y-4">
-            <h1 className="echo-page-title text-[#eef1fa]">{navigation.settings[localeIndex]}</h1>
+          <section className="space-y-5">
+            <h1 className="echo-page-title text-[#e1e1ef]">{navigation.settings[localeIndex]}</h1>
 
             <div className="echo-settings">
               {/* Left Card: Study Backup */}
-              <section className="echo-panel space-y-3.5">
-                <h2 className="text-[#eef1fa]">{uiCopy.studyBackupTitle[localeIndex]}</h2>
-                <p className="text-xs sm:text-sm text-[#b8c1d4]">{uiCopy.studyBackupDesc[localeIndex]}</p>
+              <section className="echo-panel space-y-4">
+                <h2 className="text-[#e1e1ef] mb-1">{uiCopy.studyBackupTitle[localeIndex]}</h2>
+                <p className="text-xs sm:text-sm text-[#bac9cc] leading-relaxed">{uiCopy.studyBackupDesc[localeIndex]}</p>
 
                 <div className="echo-restore">
-                  <label htmlFor="backup-file" className="text-xs font-semibold text-[#b8c1d4]">
+                  <label htmlFor="backup-file" className="text-xs font-semibold text-[#bac9cc] uppercase tracking-wider">
                     Backup JSON
                   </label>
                   <input
                     id="backup-file"
                     type="file"
                     accept=".json,application/json"
-                    className="w-full px-3 py-2 text-xs bg-[#151925] text-[#eef1fa] border border-[#525a6d] rounded-lg file:mr-3 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-[#332b57] file:text-[#eef1fa] hover:file:bg-[#c3bbff] hover:file:text-[#151925] cursor-pointer"
+                    className="w-full px-3.5 py-3 text-xs bg-[#0c0e17] text-[#e1e1ef] border border-dashed border-[#3b494c] hover:border-[#00e5ff]/60 rounded-xl file:mr-3 file:py-1.5 file:px-3.5 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-[#282933] file:text-[#c3f5ff] hover:file:bg-[#00e5ff] hover:file:text-[#001f24] transition-colors cursor-pointer"
                     onChange={async (event) => {
                       const file = event.currentTarget.files?.[0];
                       event.currentTarget.value = '';
@@ -1835,7 +2027,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     <button
                       type="button"
-                      className="px-3.5 py-2 text-xs font-semibold bg-[#151925] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff] hover:bg-[#262d40] rounded-lg transition-colors cursor-pointer"
+                      className="echo-primary text-xs flex items-center gap-1.5 cursor-pointer"
                       onClick={() => {
                         try {
                           exportAllStudyDataJson(
@@ -1849,20 +2041,22 @@ export default function App() {
                         }
                       }}
                     >
-                      Generate backup
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Generate backup</span>
                     </button>
 
                     <label
                       htmlFor="backup-file"
-                      className="px-3.5 py-2 text-xs font-semibold bg-[#151925] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff] hover:bg-[#262d40] rounded-lg transition-colors cursor-pointer"
+                      className="px-4 py-2 text-xs font-semibold bg-[#282933] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:bg-[#373943] rounded-full transition-colors cursor-pointer inline-flex items-center gap-1.5"
                     >
-                      Restore backup
+                      <Upload className="w-3.5 h-3.5 text-[#00e5ff]" />
+                      <span>Restore backup</span>
                     </label>
                   </div>
 
                   {backup && (
-                    <div className="p-3 bg-[#151925] border border-[#525a6d] rounded-lg space-y-2 text-xs text-[#eef1fa]">
-                      <p className="text-[#eef1fa]!">
+                    <div className="p-3.5 bg-[#0c0e17] border border-[#00e5ff]/40 rounded-xl space-y-2.5 text-xs text-[#e1e1ef]">
+                      <p className="text-[#e1e1ef]">
                         {backup.vocabulary.length} words, {backup.materials.length} materials,{' '}
                         {backup.history.length} reports ready to merge.
                       </p>
@@ -1892,7 +2086,7 @@ export default function App() {
                             setBackup(null);
                             setBackupError('');
                           }}
-                          className="px-3 py-1.5 bg-[#262d40] text-[#eef1fa] border border-[#525a6d] rounded-lg cursor-pointer"
+                          className="px-4 py-2 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] rounded-full cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -1904,37 +2098,43 @@ export default function App() {
                       {backupError}
                     </p>
                   )}
-                  {backupStatus && <p role="status" className="text-xs text-[#6ee7b7]!">{backupStatus}</p>}
+                  {backupStatus && <p role="status" className="text-xs font-medium text-[#c2ff77]">{backupStatus}</p>}
                 </div>
               </section>
 
               {/* Right Card: Private Connections, Tailscale & MCP Agents */}
               <section className="echo-panel space-y-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="mb-0! flex items-center gap-2 text-[#eef1fa]">
-                    <ShieldCheck className="w-5 h-5 text-[#c3bbff]" />
+                  <h2 className="mb-0 flex items-center gap-2 text-[#e1e1ef]">
+                    <ShieldCheck className="w-5 h-5 text-[#00e5ff]" />
                     <span>{uiCopy.privateConnTitle[localeIndex]}</span>
                   </h2>
                   <button
                     type="button"
                     onClick={() => void loadSystemStatus()}
-                    className="px-2.5 py-1 text-xs text-[#eef1fa] bg-[#151925] border border-[#525a6d] hover:border-[#c3bbff] rounded-md flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-1.5 text-xs text-[#e1e1ef] bg-[#282933] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:bg-[#373943] rounded-full flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-[#c3bbff]" />
+                    <RefreshCw className="w-3.5 h-3.5 text-[#00e5ff]" />
                     <span>Refresh</span>
                   </button>
                 </div>
 
                 {/* Live Service Readiness Badges */}
                 <div className="flex flex-wrap gap-2 text-xs">
-                  <span className="px-2.5 py-1 rounded-md bg-[#151925] text-[#eef1fa] border border-[#525a6d] flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#c3bbff]" />
+                  <span
+                    className={`px-3 py-1 rounded-full font-semibold border flex items-center gap-1.5 ${
+                      systemStatus?.geminiConfigured
+                        ? 'bg-[#92e700]/15 text-[#c2ff77] border-[#92e700]/40'
+                        : 'bg-[#b20055]/25 text-[#ffb1c4] border-[#ffb1c4]/40'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
                     <span>
                       Gemini API: {systemStatus?.geminiConfigured ? 'Configured' : 'Key Missing'}
                     </span>
                   </span>
-                  <span className="px-2.5 py-1 rounded-md bg-[#151925] text-[#eef1fa] border border-[#525a6d] flex items-center gap-1.5">
-                    <Server className="w-3.5 h-3.5 text-[#c3bbff]" />
+                  <span className="px-3 py-1 rounded-full font-semibold bg-[#00e5ff]/12 text-[#c3f5ff] border border-[#00e5ff]/35 flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-[#00e5ff]" />
                     <span>
                       SQLite: {systemStatus?.sqliteReady ? 'Connected' : 'Local Cache'}
                     </span>
@@ -1942,9 +2142,9 @@ export default function App() {
                 </div>
 
                 {/* Tailscale Remote Access */}
-                <div className="p-3.5 bg-[#151925] border border-[#525a6d] rounded-lg space-y-2.5">
+                <div className="p-3.5 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#eef1fa]">Tailscale access</span>
+                    <span className="text-sm font-semibold text-[#e1e1ef]">Tailscale access</span>
                     <button
                       type="button"
                       role="switch"
@@ -1955,27 +2155,27 @@ export default function App() {
                           tailscale_enabled: !systemStatus?.tailscale?.enabled,
                         })
                       }
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
                         systemStatus?.tailscale?.enabled
-                          ? 'bg-[#c3bbff] text-[#151925]'
-                          : 'bg-[#1e2331] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                          ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_14px_rgba(0,229,255,0.28)]'
+                          : 'bg-[#282933] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60'
                       }`}
                     >
                       {systemStatus?.tailscale?.enabled ? 'ON' : 'OFF'}
                     </button>
                   </div>
-                  <div className="text-xs text-[#b8c1d4] space-y-1 font-mono-tabular">
+                  <div className="text-xs text-[#bac9cc] space-y-1 font-mono-tabular">
                     {systemStatus?.tailscale?.running && systemStatus.tailscale.ip ? (
                       <>
                         <div>
                           Web UI:{' '}
-                          <strong className="text-[#eef1fa]">
+                          <strong className="text-[#c3f5ff]">
                             http://{systemStatus.tailscale.ip}:5173
                           </strong>
                         </div>
                         <div>
                           API &amp; MCP:{' '}
-                          <strong className="text-[#eef1fa]">
+                          <strong className="text-[#c3f5ff]">
                             http://{systemStatus.tailscale.ip}:3000/mcp
                           </strong>
                         </div>
@@ -1992,9 +2192,9 @@ export default function App() {
                 </div>
 
                 {/* MCP Agents Toggles */}
-                <div className="p-3.5 bg-[#151925] border border-[#525a6d] rounded-lg space-y-2.5">
-                  <div className="text-sm font-semibold text-[#eef1fa]">MCP agents</div>
-                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <div className="p-3.5 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-2.5">
+                  <div className="text-sm font-semibold text-[#e1e1ef]">MCP agents</div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <button
                       type="button"
                       role="switch"
@@ -2005,10 +2205,10 @@ export default function App() {
                           mcp_http_enabled: !(systemStatus?.mcp?.httpEnabled ?? true),
                         })
                       }
-                      className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                      className={`px-3.5 py-1.5 rounded-full font-semibold transition-all cursor-pointer ${
                         systemStatus?.mcp?.httpEnabled ?? true
-                          ? 'bg-[#c3bbff] text-[#151925]'
-                          : 'bg-[#1e2331] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                          ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_14px_rgba(0,229,255,0.22)]'
+                          : 'bg-[#282933] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60'
                       }`}
                     >
                       HTTP /mcp: {systemStatus?.mcp?.httpEnabled ?? true ? 'ON' : 'OFF'}
@@ -2024,10 +2224,10 @@ export default function App() {
                           mcp_stdio_enabled: !(systemStatus?.mcp?.stdioEnabled ?? true),
                         })
                       }
-                      className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                      className={`px-3.5 py-1.5 rounded-full font-semibold transition-all cursor-pointer ${
                         systemStatus?.mcp?.stdioEnabled ?? true
-                          ? 'bg-[#c3bbff] text-[#151925]'
-                          : 'bg-[#1e2331] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                          ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_14px_rgba(0,229,255,0.22)]'
+                          : 'bg-[#282933] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60'
                       }`}
                     >
                       Stdio MCP: {systemStatus?.mcp?.stdioEnabled ?? true ? 'ON' : 'OFF'}
@@ -2042,7 +2242,7 @@ export default function App() {
                 )}
 
                 {/* Copyable Configuration Snippets */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap gap-1.5 text-xs">
                     {(
                       [
@@ -2056,10 +2256,10 @@ export default function App() {
                         key={key}
                         type="button"
                         onClick={() => setActiveSnippetTab(key)}
-                        className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                        className={`px-3.5 py-1.5 rounded-full font-semibold transition-all cursor-pointer ${
                           activeSnippetTab === key
-                            ? 'bg-[#c3bbff] text-[#151925]'
-                            : 'bg-[#151925] text-[#eef1fa] border border-[#525a6d] hover:border-[#c3bbff]'
+                            ? 'bg-[#00e5ff] text-[#001f24]'
+                            : 'bg-[#0c0e17] text-[#bac9cc] border border-[#3b494c] hover:border-[#00e5ff]/60 hover:text-[#e1e1ef]'
                         }`}
                       >
                         {label}
@@ -2068,19 +2268,19 @@ export default function App() {
                   </div>
 
                   <div className="relative">
-                    <pre className="p-3 pr-10 rounded-lg bg-[#151925] border border-[#525a6d] text-[11px] font-mono-tabular text-[#eef1fa] overflow-x-auto whitespace-pre-wrap break-all">
+                    <pre className="p-3.5 pr-11 rounded-xl bg-[#0c0e17] border border-[#3b494c] text-[11px] font-mono-tabular text-[#c3f5ff] overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
                       {snippetMap[activeSnippetTab]}
                     </pre>
                     <button
                       type="button"
                       onClick={handleCopySnippet}
                       aria-label="Copy MCP snippet"
-                      className="absolute top-2 right-2 p-1.5 rounded-md bg-[#1e2331] border border-[#525a6d] hover:border-[#c3bbff] text-[#eef1fa] cursor-pointer"
+                      className="absolute top-2.5 right-2.5 p-1.5 rounded-full bg-[#282933] border border-[#3b494c] hover:border-[#00e5ff] text-[#e1e1ef] transition-colors cursor-pointer"
                     >
                       {copiedSnippet ? (
-                        <Check className="w-3.5 h-3.5 text-[#6ee7b7]" />
+                        <Check className="w-3.5 h-3.5 text-[#c2ff77]" />
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-3.5 h-3.5 text-[#00e5ff]" />
                       )}
                     </button>
                   </div>

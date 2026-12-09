@@ -845,7 +845,14 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         const x = i * (barWidth + 2);
         const y = (canvas.height - barHeight) / 2;
 
-        ctx.fillStyle = val > 180 ? '#c5bbff' : '#8b7cf6';
+        ctx.fillStyle =
+          val > 205
+            ? '#ffb1c4'
+            : val > 145
+            ? '#c2ff77'
+            : val > 65
+            ? '#00e5ff'
+            : 'rgba(0, 229, 255, 0.38)';
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, barHeight, 2);
         ctx.fill();
@@ -1892,22 +1899,22 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4 min-w-0">
+    <div className="bg-[#1d1f29] border border-[#3b494c] rounded-2xl p-4 sm:p-5 space-y-4 min-w-0">
       {/* Header & Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#3b494c]/70">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <Mic className="w-4 h-4 text-sky-600 shrink-0" />
+          <h2 className="text-sm font-bold font-display text-[#e1e1ef] flex items-center gap-2">
+            <Mic className="w-4 h-4 text-[#00e5ff] shrink-0" />
             <span>AI Shadowing Practice</span>
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-[#bac9cc] mt-0.5">
             {mode === 'listen_repeat'
               ? 'Listen to the segment, auto-pause, then record your repetition.'
               : 'Video plays continuously without pausing. Wear headphones so your mic captures only your voice.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#151925] border border-[#525a6d] rounded-lg">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0c0e17] border border-[#3b494c] rounded-full">
           <button
             type="button"
             aria-pressed={mode === 'listen_repeat'}
@@ -1919,10 +1926,10 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               onModeChange('listen_repeat');
               handleRecordAgain();
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               mode === 'listen_repeat'
-                ? 'bg-[#c3bbff] text-[#151925] shadow-xs'
-                : 'text-[#b8c1d4] hover:text-[#eef1fa]'
+                ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_14px_rgba(0,229,255,0.22)]'
+                : 'text-[#bac9cc] hover:text-[#e1e1ef]'
             }`}
           >
             Listen and repeat
@@ -1939,10 +1946,10 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               onModeChange('simultaneous');
               handleRecordAgain();
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               mode === 'simultaneous'
-                ? 'bg-[#c3bbff] text-[#151925] shadow-xs'
-                : 'text-[#b8c1d4] hover:text-[#eef1fa]'
+                ? 'bg-[#00e5ff] text-[#001f24] shadow-[0_0_14px_rgba(0,229,255,0.22)]'
+                : 'text-[#bac9cc] hover:text-[#e1e1ef]'
             }`}
           >
             Simultaneous
@@ -1952,36 +1959,36 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
 
       {/* Headphone Advisory for Simultaneous Mode */}
       {mode === 'simultaneous' && (
-        <div className="px-3 py-2 bg-slate-50 border border-slate-200/80 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <div className="px-3.5 py-2.5 bg-[#0c0e17] border border-[#00e5ff]/30 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-[#bac9cc]">
           <div className="flex items-center gap-2 min-w-0">
-            <Headphones className="w-4 h-4 text-sky-600 shrink-0" />
+            <Headphones className="w-4 h-4 text-[#00e5ff] shrink-0" />
             <span>
-              <strong>Continuous Simultaneous Mode:</strong> Wear headphones so your mic captures only your voice.
+              <strong className="text-[#e1e1ef]">Continuous Simultaneous Mode:</strong> Wear headphones so your mic captures only your voice.
             </span>
           </div>
-          <span className="font-mono-tabular text-slate-500 shrink-0">
+          <span className="font-mono-tabular text-[#c3f5ff] shrink-0">
             {formatTimestamp(startSec)} – {formatTimestamp(endSec)}
           </span>
         </div>
       )}
 
       {/* Target Script Preview Box (with Japanese Furigana <ruby> support — U03) */}
-      <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-lg">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 mb-1.5">
-          <span>
+      <div className="p-3.5 bg-[#0c0e17] border border-[#3b494c] rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#bac9cc] mb-1.5">
+          <span className="font-semibold text-[#c3f5ff]">
             {mode === 'listen_repeat'
               ? effectiveSegments.length > 1
                 ? `Selected Sentences Target (${effectiveSegments.length} sentences)`
                 : 'Active Sentence Target'
               : `Continuous Scope (${effectiveSegments.length} Segments)`}
           </span>
-          <span className="font-mono-tabular">
+          <span className="font-mono-tabular text-[#00e5ff]">
             {mode === 'listen_repeat'
               ? `${formatTimestamp(startSec)} – ${formatTimestamp(endSec)} · ${targetDurationSec.toFixed(1)}s`
               : `${targetDurationSec.toFixed(1)}s`}
           </span>
         </div>
-        <div className="text-sm sm:text-base font-medium text-slate-900 leading-relaxed max-h-28 overflow-y-auto break-words">
+        <div className="text-sm sm:text-base font-medium text-[#e1e1ef] leading-relaxed max-h-28 overflow-y-auto transcript-scroll break-words">
           {language === 'ja' &&
           showFurigana &&
           (mode === 'simultaneous'
@@ -2015,21 +2022,21 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         dismissedNudgeKey !== effectiveSegmentKey && (
           <div
             role="status"
-            className="p-3 bg-sky-50 border border-sky-200 rounded-lg flex items-start justify-between gap-2 text-xs text-sky-950"
+            className="p-3.5 bg-[#00e5ff]/10 border border-[#00e5ff]/35 rounded-xl flex items-start justify-between gap-2 text-xs text-[#e1e1ef]"
           >
             <div className="flex items-start gap-2 min-w-0">
-              <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              <Info className="w-4 h-4 text-[#00e5ff] shrink-0 mt-0.5" />
               <span>
-                <strong>Tip ({consecutiveTakeState.count} takes on this selection):</strong>{' '}
+                <strong className="text-[#c3f5ff]">Tip ({consecutiveTakeState.count} takes on this selection):</strong>{' '}
                 Pronunciation gains often plateau after 4–5 repetitions on the same clip. Try{' '}
-                <strong>blind shadowing</strong> (look away from the transcript) or advance to the next sentences!
+                <strong className="text-[#c2ff77]">blind shadowing</strong> (look away from the transcript) or advance to the next sentences!
               </span>
             </div>
             <button
               type="button"
               onClick={() => setDismissedNudgeKey(effectiveSegmentKey)}
               aria-label="Dismiss repetition tip"
-              className="text-sky-700 hover:text-sky-950 p-0.5 rounded cursor-pointer shrink-0"
+              className="text-[#bac9cc] hover:text-[#e1e1ef] p-1 rounded-full hover:bg-[#282933] cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -2042,34 +2049,34 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
         sessionState === 'recording' ||
         sessionState === 'paused' ||
         sessionState === 'finalizing') && (
-        <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-lg space-y-2.5">
+        <div className="p-3.5 bg-[#00e5ff]/8 border border-[#00e5ff]/35 rounded-xl space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-sky-950">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#e1e1ef]">
               {sessionState === 'permission' ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#00e5ff]" />
                   <span>Requesting microphone access...</span>
                 </>
               ) : sessionState === 'listening' ? (
                 <>
-                  <Volume2 className="w-4 h-4 text-sky-600" />
+                  <Volume2 className="w-4 h-4 text-[#00e5ff]" />
                   <span>Listening to Native Speaker (mic starts at pause)</span>
                 </>
               ) : sessionState === 'paused' ? (
                 <>
-                  <Pause className="w-4 h-4 text-amber-600" />
+                  <Pause className="w-4 h-4 text-[#ffb1c4]" />
                   <span>Recording Paused</span>
                 </>
               ) : sessionState === 'finalizing' ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#00e5ff]" />
                   <span>
                     Finalizing 16 kHz WAV &amp; syncing Gemini Live transcript...
                   </span>
                 </>
               ) : (
                 <>
-                  <Mic className="w-4 h-4 text-red-500 animate-pulse" />
+                  <Mic className="w-4 h-4 text-[#ffb1c4] animate-pulse" />
                   <span>
                     {mode === 'simultaneous'
                       ? 'Simultaneously Recording (Gemini Live ASR)'
@@ -2078,14 +2085,14 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
                 </>
               )}
             </div>
-            <span className="text-xs font-mono-tabular font-semibold text-slate-700">
+            <span className="text-xs font-mono-tabular font-semibold text-[#c3f5ff]">
               {recordingSec.toFixed(1)}s / {targetDurationSec.toFixed(1)}s
             </span>
           </div>
 
           {sessionState === 'listening' && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-slate-600 font-mono-tabular">
+              <span className="text-xs text-[#bac9cc] font-mono-tabular">
                 {`Playing ${formatTimestamp(
                   pendingSnapshotRef.current?.startSec ?? takeSnapshot?.startSec ?? startSec
                 )} – ${formatTimestamp(
@@ -2095,7 +2102,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               <button
                 type="button"
                 onClick={handleRecordImmediately}
-                className="px-3 py-1 text-xs font-medium bg-sky-600 text-white rounded-md hover:bg-sky-700 cursor-pointer whitespace-nowrap shrink-0"
+                className="px-3.5 py-1.5 text-xs font-bold bg-[#00e5ff] text-[#001f24] rounded-full hover:bg-[#3beeff] cursor-pointer whitespace-nowrap shrink-0"
               >
                 Skip Listen &amp; Record Now
               </button>
@@ -2107,9 +2114,9 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
             videoEndedDuringRecording && (
               <div
                 role="status"
-                className="px-2.5 py-1.5 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 flex items-center gap-1.5"
+                className="px-3 py-2 bg-[#b20055]/25 border border-[#ffb1c4]/40 rounded-xl text-xs text-[#ffc0cf] flex items-center gap-1.5"
               >
-                <Info className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <Info className="w-3.5 h-3.5 text-[#ffb1c4] shrink-0" />
                 <span>Video ended — finish speaking and click Finish Recording</span>
               </div>
             )}
@@ -2119,23 +2126,23 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               <canvas
                 ref={canvasRef}
                 width={520}
-                height={42}
-                className="w-full h-10 bg-slate-950/60 border border-sky-100 rounded-md"
+                height={46}
+                className="w-full h-11 bg-[#0c0e17] border border-[#3b494c] rounded-xl"
               />
               {(mode === 'simultaneous' || liveRecognizedText || isStreamingChunk) && (
-                <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-md space-y-1">
+                <div className="p-3 bg-[#0c0e17] border border-[#3b494c] rounded-xl space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-sky-900">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#00e5ff]">
                       Live Gemini Recognition (gemini-4-live)
                     </span>
                     {isStreamingChunk && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 text-[11px] font-medium">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#92e700]/15 text-[#c2ff77] border border-[#92e700]/40 text-[11px] font-semibold">
+                        <span className="w-2 h-2 rounded-full bg-[#c2ff77] animate-pulse" />
                         <span>Streaming 16 kHz PCM</span>
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-700 leading-relaxed max-h-20 overflow-y-auto break-words">
+                  <p className="text-xs text-[#e1e1ef] leading-relaxed max-h-20 overflow-y-auto transcript-scroll break-words">
                     {liveRecognizedText || 'Listening for speech...'}
                   </p>
                 </div>
@@ -2147,14 +2154,14 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
 
       {/* Microphone Error Banner */}
       {micError && (
-        <div role="alert" className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs text-amber-900">
-          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-1.5">
+        <div role="alert" className="p-3.5 bg-[#b20055]/20 border border-[#ffb1c4]/40 rounded-xl flex items-start gap-2.5 text-xs text-[#ffc0cf]">
+          <AlertCircle className="w-4 h-4 text-[#ffb1c4] shrink-0 mt-0.5" />
+          <div className="space-y-2">
             <p>{micError}</p>
             <button
               type="button"
               onClick={handleSimulateDemoTake}
-              className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white font-medium rounded-md transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] font-bold rounded-full transition-colors cursor-pointer"
             >
               Start Demo Take
             </button>
@@ -2183,7 +2190,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
                       type="button"
                       onClick={handleStartSession}
                       disabled={isEvaluating}
-                      className="flex items-center gap-2 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      className="flex items-center gap-2 px-5 py-2.5 bg-[#00e5ff] hover:bg-[#3beeff] text-[#001f24] text-xs font-bold rounded-full shadow-[0_0_20px_rgba(0,229,255,0.28)] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       <Mic className="w-4 h-4" />
                       <span>
@@ -2200,10 +2207,10 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
                           type="button"
                           onClick={handleNextSentenceSession}
                           disabled={isEvaluating}
-                          className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                          className="flex items-center gap-1.5 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                         >
                           <span>Next Sentence</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
+                          <ArrowRight className="w-3.5 h-3.5 text-[#00e5ff]" />
                         </button>
                       )}
                   </>
@@ -2215,9 +2222,9 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
                   type="button"
                   onClick={handleRecordImmediately}
                   disabled={isEvaluating}
-                  className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 text-xs font-medium rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
-                  <Mic className="w-3.5 h-3.5 text-slate-600" />
+                  <Mic className="w-3.5 h-3.5 text-[#00e5ff]" />
                   <span>Record Immediately</span>
                 </button>
               )}
@@ -2228,7 +2235,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
             <button
               type="button"
               onClick={handleCancelActiveTake}
-              className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-2 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>Cancel</span>
@@ -2238,7 +2245,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               <button
                 type="button"
                 onClick={handleFinishRecording}
-                className="flex items-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center gap-2 px-5 py-2.5 bg-[#b20055] hover:bg-[#cc0062] text-[#ffc0cf] border border-[#ffb1c4]/40 text-xs font-bold rounded-full stitch-glow-coral active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Finish Recording</span>
@@ -2247,16 +2254,16 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               <button
                 type="button"
                 onClick={handlePauseOrResumeRecording}
-                className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center gap-1.5 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] text-xs font-medium rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {sessionState === 'paused' ? (
                   <>
-                    <Play className="w-3.5 h-3.5" />
+                    <Play className="w-3.5 h-3.5 text-[#00e5ff]" />
                     <span>Resume Recording</span>
                   </>
                 ) : (
                   <>
-                    <Pause className="w-3.5 h-3.5" />
+                    <Pause className="w-3.5 h-3.5 text-[#ffb1c4]" />
                     <span>Pause Recording</span>
                   </>
                 )}
@@ -2272,7 +2279,7 @@ export const ShadowingStudio: React.FC<ShadowingStudioProps> = ({
               onClick={handleSimulateDemoTake}
               disabled={isEvaluating}
               title="Run a demo take without speaking into a microphone (excluded from real progress)"
-              className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="px-3.5 py-2 text-xs font-medium text-[#bac9cc] hover:text-[#e1e1ef] hover:bg-[#282933] rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               Start demo take
             </button>
@@ -2320,22 +2327,22 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
   return (
     <section
       aria-label="AI Recognized Speech Preview"
-      className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      className="bg-[#1d1f29] border border-[#3b494c] rounded-2xl p-5 space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-bold text-slate-900">
+        <h2 className="text-base font-bold font-display text-[#e1e1ef]">
           AI Recognized Speech:
         </h2>
 
         {isLiveSession ? (
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium bg-sky-50 text-sky-800 border border-sky-200">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-semibold bg-[#00e5ff]/12 text-[#c3f5ff] border border-[#00e5ff]/40">
               {state.isStreamingChunk ? (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-[#c2ff77] animate-pulse" />
               ) : (
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-[#ffb1c4] animate-pulse" />
               )}
-              <span>
+              <span className="font-mono-tabular">
                 Gemini Live ASR · {(state.recordingSec ?? 0).toFixed(1)}s
               </span>
             </span>
@@ -2344,10 +2351,10 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
           preview && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-semibold border ${
                   hasSpeech
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    ? 'bg-[#92e700]/15 text-[#c2ff77] border-[#92e700]/40'
+                    : 'bg-[#b20055]/25 text-[#ffb1c4] border-[#ffb1c4]/40'
                 }`}
               >
                 {hasSpeech ? (
@@ -2355,7 +2362,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
                 ) : (
                   <AlertTriangle className="w-3.5 h-3.5" />
                 )}
-                <span>
+                <span className="font-mono-tabular">
                   Audio Ready · {preview.durationSec.toFixed(1)}s · {preview.rmsDb.toFixed(1)} dBFS
                 </span>
               </span>
@@ -2365,7 +2372,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
       </div>
 
       {isLiveSession && (
-        <p className="text-sm sm:text-base text-slate-800 leading-relaxed bg-slate-50 border border-slate-200/80 rounded-lg p-4">
+        <p className="text-sm sm:text-base text-[#e1e1ef] leading-relaxed bg-[#0c0e17] border border-[#3b494c] rounded-xl p-4">
           {state.liveRecognizedText?.trim() ||
             'Listening and transcribing your speech in real time with Gemini Live...'}
         </p>
@@ -2373,14 +2380,14 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
 
       {sessionState === 'finalizing' && (
         <div className="space-y-3 py-2">
-          <div className="flex items-center gap-2 text-sm text-slate-600">
-            <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+          <div className="flex items-center gap-2 text-sm text-[#c3f5ff]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#00e5ff]" />
             <span>
               Finalizing your recording and Gemini Live transcript...
             </span>
           </div>
           {state.liveRecognizedText?.trim() && (
-            <p className="text-sm sm:text-base text-slate-800 leading-relaxed bg-slate-50 border border-slate-200/80 rounded-lg p-4">
+            <p className="text-sm sm:text-base text-[#e1e1ef] leading-relaxed bg-[#0c0e17] border border-[#3b494c] rounded-xl p-4">
               {state.liveRecognizedText}
             </p>
           )}
@@ -2388,7 +2395,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
       )}
 
       {finalizeError && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+        <div role="alert" className="p-3.5 bg-[#93000a]/30 border border-[#ffb4ab]/40 rounded-xl text-xs text-[#ffb4ab]">
           {finalizeError}
         </div>
       )}
@@ -2398,9 +2405,9 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
           {!hasSpeech ? (
             <div
               role="status"
-              className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2.5 text-xs sm:text-sm text-amber-950"
+              className="p-3.5 bg-[#b20055]/20 border border-[#ffb1c4]/40 rounded-xl flex items-start gap-2.5 text-xs sm:text-sm text-[#ffc0cf]"
             >
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-[#ffb1c4] shrink-0 mt-0.5" />
               <span>
                 {preview.asrError || (!preview.isSilent && preview.rmsDb > -45) || !preview.isSilent
                   ? preview.asrError ||
@@ -2409,7 +2416,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
               </span>
             </div>
           ) : (
-            <p className="text-sm sm:text-base text-slate-800 leading-relaxed bg-slate-50 border border-slate-200/80 rounded-lg p-4">
+            <p className="text-sm sm:text-base text-[#e1e1ef] leading-relaxed bg-[#0c0e17] border border-[#3b494c] rounded-xl p-4">
               {preview.recognizedText}
             </p>
           )}
@@ -2425,7 +2432,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
               disabled={
                 sessionState !== 'ready' || Boolean(finalizeError)
               }
-              className="flex items-center gap-2 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="echo-primary flex items-center gap-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {sessionState === 'analyzing' ? (
                 <>
@@ -2449,9 +2456,9 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
                     audioRef.current.play().catch(() => {});
                   }
                 }}
-                className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center gap-1.5 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-3.5 h-3.5 text-[#00e5ff]" />
                 <span>Play Recorded Audio</span>
               </button>
             )}
@@ -2460,9 +2467,9 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
               type="button"
               onClick={onRecordAgain}
               disabled={sessionState === 'analyzing'}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-[#282933] hover:bg-[#373943] text-[#e1e1ef] border border-[#3b494c] hover:border-[#00e5ff]/60 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5 text-[#bac9cc]" />
               <span>Record Again</span>
             </button>
           </div>
@@ -2472,7 +2479,7 @@ export const RecognizedSpeechPreview: React.FC<RecognizedSpeechPreviewProps> = (
               ref={audioRef}
               controls
               src={recordedAudioUrl}
-              className="h-8 max-w-[260px]"
+              className="h-9 max-w-[260px]"
             />
           )}
         </div>
